@@ -367,13 +367,15 @@ static int selftest(void) {
     int nfd = open(pathbuf, O_CREAT | O_WRONLY, 0600);
     if (nfd < 0)
         return 1;
-    write(nfd, "cf-ad9361-lpc\n", 14);
+    if (write(nfd, "cf-ad9361-lpc\n", 14) != 14)
+        failures++;
     close(nfd);
     join(pathbuf, phy, "name");
     nfd = open(pathbuf, O_CREAT | O_WRONLY, 0600);
     if (nfd < 0)
         return 1;
-    write(nfd, "ad9361-phy\n", 11);
+    if (write(nfd, "ad9361-phy\n", 11) != 11)
+        failures++;
     close(nfd);
     struct paths paths;
     CHECK(preflight(sysfs, debug, modules, drivers, &paths) == 0);
@@ -419,7 +421,8 @@ static int selftest(void) {
     nfd = open(gfile, O_CREAT | O_WRONLY, 0600);
     if (nfd < 0)
         return 1;
-    write(nfd, "ad9361-phy\n", 11);
+    if (write(nfd, "ad9361-phy\n", 11) != 11)
+        failures++;
     close(nfd);
     char gmode[PATH_MAX_LOCAL], ggain[PATH_MAX_LOCAL];
     join(gmode, gphy, "in_voltage0_gain_control_mode");
