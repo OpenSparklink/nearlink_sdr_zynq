@@ -1,0 +1,28 @@
+--- a/library/axi_dmac/axi_dmac_burst_memory.v
++++ b/library/axi_dmac/axi_dmac_burst_memory.v
+@@ -141,7 +141,7 @@
+    * the order.
+    */
+ 
+-  reg [ID_WIDTH-1:0] src_id_next;
++  wire [ID_WIDTH-1:0] src_id_next;
+   reg [ID_WIDTH-1:0] src_id = 'h0;
+   reg src_id_reduced_msb = 1'b0;
+   reg [BURST_LEN_WIDTH_SRC-1:0] src_beat_counter = 'h00;
+@@ -205,13 +205,9 @@
+ 
+   assign src_data_request_id = src_dest_id;
+ 
+-  always @(*) begin
+-    if (src_last_beat == 1'b1) begin
+-      src_id_next = inc_id(src_id);
+-    end else begin
+-      src_id_next = src_id;
+-    end
+-  end
++  // Match procedural if: X/Z last-beat values select the unchanged ID.
++  // Continuous evaluation also defines next-ID before the first clock edge.
++  assign src_id_next = (src_last_beat === 1'b1) ? inc_id(src_id) : src_id;
+ 
+   always @(posedge src_clk) begin
+     if (src_reset == 1'b1) begin

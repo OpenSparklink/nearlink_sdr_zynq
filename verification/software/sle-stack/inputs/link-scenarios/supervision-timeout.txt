@@ -1,0 +1,14 @@
+# small supervision timeout (5*10ms=50ms); peer never replies (rx none)
+# each event advances the clock 12.5ms (period=100, sched_slot=4/125us);
+# the 5th tx (62.5ms since last_valid_ns) must trip the timeout.
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 5 125
+push 3 aa
+tx 1000000000 0
+rx none
+tx 1000000000 0
+rx none
+tx 1000000000 0
+rx none
+tx 1000000000 0
+rx none
+tx 1000000000 0

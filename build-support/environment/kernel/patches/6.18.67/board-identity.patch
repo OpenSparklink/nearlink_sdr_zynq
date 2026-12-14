@@ -1,0 +1,32 @@
+--- a/drivers/mtd/spi-nor/core.c
++++ b/drivers/mtd/spi-nor/core.c
+@@ -3599,0 +3600,14 @@
++	/* E310 initramfs and board admission consume the flash UID, not the JEDEC ID. */
++	if (nor->spimem && of_machine_is_compatible("microphase,antsdr-e310")) {
++		struct spi_mem_op op = SPI_MEM_OP(SPI_MEM_OP_CMD(0x4b, 1),
++						  SPI_MEM_OP_NO_ADDR,
++						  SPI_MEM_OP_DUMMY(4, 1),
++						  SPI_MEM_OP_DATA_IN(8, nor->bouncebuf, 1));
++
++		ret = spi_mem_exec_op(nor->spimem, &op);
++		if (ret)
++			dev_warn(dev, "Cannot read E310 flash UID: %d\n", ret);
++		else
++			dev_info(dev, "SPI-NOR-UniqueID %*phN\n", 8, nor->bouncebuf);
++	}
++
+--- a/drivers/iio/industrialio-core.c
++++ b/drivers/iio/industrialio-core.c
+@@ -23,0 +24 @@
++#include <linux/of.h>
+@@ -1684,0 +1686 @@
++	int alias = -1;
+@@ -1703 +1705,7 @@
+-	iio_dev_opaque->id = ida_alloc(&iio_ida, GFP_KERNEL);
++	/* Keep the E310 radio ABI stable across deferred probes. */
++	if (parent && parent->of_node && of_machine_is_compatible("microphase,antsdr-e310"))
++		alias = of_alias_get_id(parent->of_node, "iio");
++	if (alias >= 0)
++		iio_dev_opaque->id = ida_alloc_range(&iio_ida, alias, alias, GFP_KERNEL);
++	else
++		iio_dev_opaque->id = ida_alloc(&iio_ida, GFP_KERNEL);

@@ -1,0 +1,12 @@
+# Host Python tools used by build-support/ and verification/.
+# Resolve into requirements.lock; install only into the repository .venv.
+black
+cryptography
+kconfiglib
+matplotlib
+numpy
+pyelftools
+pylibfdt
+pyserial
+requests
+scipy

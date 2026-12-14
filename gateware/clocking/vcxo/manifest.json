@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "status": "source-frozen-functional-regression-passed-physical-unverified",
+  "files": [
+    {
+      "target": "src/axi_vcxo_ctrl_v1_0.v",
+      "source": "gateware/clocking/vcxo/prepared/src/axi_vcxo_ctrl_v1_0.v",
+      "baseline_sha256": "b6a09be6a7ab32879db01fe16ef0aa284cc785b770791af5fd7d9bff09f684d1",
+      "patched_sha256": "f55d5bd1971a0d37787ec662d2d08886e114b49aa029432671492353e9217630"
+    },
+    {
+      "target": "src/b205_ref_pll.v",
+      "source": "gateware/clocking/vcxo/prepared/src/b205_ref_pll.v",
+      "baseline_sha256": "63a22f5715d4169792845ba1f8fd6486a8d6587daf9933dc91c521ebfd153f24",
+      "patched_sha256": "a0bac47bbceba22089d538e0796e5350d85356ac6dc927fe352426ef329764d3"
+    },
+    {
+      "target": "src/ltc2630_spi.v",
+      "source": "gateware/clocking/vcxo/prepared/src/ltc2630_spi.v",
+      "baseline_sha256": "1d80a3589be154dd347912a3b201cca595e1cdadc4694398313a12c1ef02e87a",
+      "patched_sha256": "3e7aee9a493f994ca5794dd9fb0fe17c90067545f02c87d7fd266be9c38e3c5b"
+    },
+    {
+      "target": "src/pl_io_vcxo_cdc.v",
+      "source": "gateware/clocking/vcxo/prepared/src/pl_io_vcxo_cdc.v",
+      "baseline_sha256": null,
+      "patched_sha256": "304d985a77ad3f917ec7add502120af0efa4c38acd13b2e6265b861025849514"
+    },
+    {
+      "target": "src/up_xfer_cntrl.v",
+      "source": "gateware/clocking/vcxo/dependencies/up_xfer_cntrl.v",
+      "baseline_sha256": null,
+      "patched_sha256": "02cb76d84c2b07ce798b38cb6f466349882c1d318e82280f8dc86b3b6260be6e"
+    }
+  ],
+  "unchanged_required": [
+    {
+      "target": "src/axi_vcxo_ctrl_v1_0_S00_AXI.v",
+      "sha256": "418655e41498761509bb5a1f32cbe80bb9e3542ac1d064ba46af303b0f2bd0ec"
+    }
+  ],
+  "constraints": {
+    "source": "gateware/clocking/vcxo/pl_io_vcxo_cdc_constr.xdc",
+    "sha256": "a0a32c21f0d299ca9e7c2f2fdeb4ce3580dc250128e67bbd1d0bf3fbcdf7e5be",
+    "load_after_link": true
+  },
+  "dependency": {
+    "source_original": "toolchains/hdl-fixed-1978df29-v038/adi-original/hdl-1978df2985ce230f3a50b717accd7066609866ec/library/common/up_xfer_cntrl.v",
+    "sha256": "02cb76d84c2b07ce798b38cb6f466349882c1d318e82280f8dc86b3b6260be6e",
+    "license": "original dual GPL-2.0 or ADI BSD; retained copyright and LICENSE_GPL2/LICENSE_ADIBSD"
+  },
+  "tests_summary": "build/e310-physical-cdc-vcxo-v2/summary.json",
+  "tests_summary_sha256": "e2cbcee38534c2d41269988917251cac59b43d5f9bdcf641ae01afaf8fc12d71",
+  "limits": [
+    "No PLL/default DAC/reference selection policy changes",
+    "latest-state coherent snapshots; no per-AXI-write transaction promise",
+    "SPI starts two sample-clock cycles later",
+    "physical STA/CDC/MTBF/board acceptance pending"
+  ]
+}

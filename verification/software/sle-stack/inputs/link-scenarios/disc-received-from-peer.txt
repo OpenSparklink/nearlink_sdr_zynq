@@ -1,0 +1,7 @@
+# disconnect received from the peer as ordinary delivered data
+# (ptype=3, control PDU 0x001E) -> DOWN with the peer's reason
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 aa
+tx 1000000000 0
+rx ok 0 0 0 0 3 1e000401020309
+tx 1000000000 0

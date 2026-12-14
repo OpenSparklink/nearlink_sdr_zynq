@@ -1,0 +1,4894 @@
+Subject: [PATCH 1/6] iio: import ADI CF ADC, DDS and clock support for E310
+
+Adapted from analogdevicesinc/linux 40201abd70d8f7848547a09fc7e366fba064483c.
+Use 6.18 DMAengine setup and private ext_info for ARM32 calibphase.
+Omit JESD FSM and offload hardware, which are absent on ant.
+
+diff --git a/drivers/clk/Makefile b/drivers/clk/Makefile
+index 61ec084..5f7ac20 100644
+--- a/drivers/clk/Makefile
++++ b/drivers/clk/Makefile
+@@ -168,3 +168,4 @@ endif
+ obj-y					+= xilinx/
+ obj-$(CONFIG_ARCH_ZYNQ)			+= zynq/
+ obj-$(CONFIG_COMMON_CLK_ZYNQMP)         += zynqmp/
++obj-$(CONFIG_AD9361) += clk-adjustable-rate.o
+diff --git a/drivers/clk/clk-adjustable-rate.c b/drivers/clk/clk-adjustable-rate.c
+new file mode 100644
+index 0000000..a31b36c
+--- /dev/null
++++ b/drivers/clk/clk-adjustable-rate.c
+@@ -0,0 +1,233 @@
++/*
++ * Copyright (C) 2010-2011 Canonical Ltd <jeremy.kerr@canonical.com>
++ * Copyright (C) 2011-2012 Mike Turquette, Linaro Ltd <mturquette@linaro.org>
++ * Copyright (C) 2016 Michael Hennerich, Analog Devices Inc. <michael.Hennerich@analog.com>
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 as
++ * published by the Free Software Foundation.
++ *
++ * Adjustable rate clock implementation
++ */
++
++#include <linux/clk-provider.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/io.h>
++#include <linux/err.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++
++struct clk_adjustable_rate {
++	struct		clk_hw hw;
++	unsigned long	adjustable_rate;
++	unsigned long	fixed_accuracy;
++	unsigned long	min_rate;
++	unsigned long	max_rate;
++	u8		flags;
++};
++
++#define to_clk_adjustable_rate(_hw) container_of(_hw, struct clk_adjustable_rate, hw)
++
++/*
++ * DOC: basic adjustable-rate clock that cannot gate
++ *
++ * Traits of this clock:
++ * prepare - clk_(un)prepare only ensures parents are prepared
++ * enable - clk_enable only ensures parents are enabled
++ * rate - rate is always a adjustable value.  Supports software rate correction
++ * parent - adjustable parent.  No clk_set_parent support
++ */
++
++static unsigned long clk_adjustable_rate_recalc_rate(struct clk_hw *hw,
++		unsigned long parent_rate)
++{
++	return to_clk_adjustable_rate(hw)->adjustable_rate;
++}
++
++static unsigned long clk_adjustable_rate_recalc_accuracy(struct clk_hw *hw,
++		unsigned long parent_accuracy)
++{
++	return to_clk_adjustable_rate(hw)->fixed_accuracy;
++}
++
++static int clk_adjustable_rate_set_rate(struct clk_hw *hw, unsigned long rate,
++				      unsigned long parent_rate)
++{
++	if (rate > to_clk_adjustable_rate(hw)->max_rate ||
++		rate < to_clk_adjustable_rate(hw)->min_rate)
++		return -EINVAL;
++
++	to_clk_adjustable_rate(hw)->adjustable_rate = rate;
++
++	return 0;
++}
++
++static long clk_adjustable_rate_round_rate(struct clk_hw *hw, unsigned long rate,
++				   unsigned long *parent_rate)
++{
++	if (rate > to_clk_adjustable_rate(hw)->max_rate ||
++		rate < to_clk_adjustable_rate(hw)->min_rate)
++		return -EINVAL;
++
++	return rate;
++}
++
++static const struct clk_ops clk_adjustable_rate_ops = {
++	.recalc_rate = clk_adjustable_rate_recalc_rate,
++	.recalc_accuracy = clk_adjustable_rate_recalc_accuracy,
++	.set_rate = clk_adjustable_rate_set_rate,
++	.round_rate = clk_adjustable_rate_round_rate,
++};
++
++
++/**
++ * clk_register_adjustable_rate_with_accuracy - register adjustable-rate clock with the
++ *					   clock framework
++ * @dev: device that is registering this clock
++ * @name: name of this clock
++ * @parent_name: name of clock's parent
++ * @flags: framework-specific flags
++ * @adjustable_rate: adjustable clock rate
++ * @fixed_accuracy: non-adjustable clock rate
++ */
++static struct clk *clk_register_adjustable_rate_with_accuracy(struct device *dev,
++							      const char *name,
++							      const char *parent_name,
++							      unsigned long flags,
++							      unsigned long adjustable_rate,
++							      unsigned long fixed_accuracy)
++{
++	struct clk_adjustable_rate *adjustable;
++	struct clk *clk;
++	struct clk_init_data init = {};
++	u64 delta;
++
++	/* allocate adjustable-rate clock */
++	adjustable = kzalloc(sizeof(*adjustable), GFP_KERNEL);
++	if (!adjustable)
++		return ERR_PTR(-ENOMEM);
++
++	init.name = name;
++	init.ops = &clk_adjustable_rate_ops;
++	init.flags = flags;
++	init.parent_names = (parent_name ? &parent_name: NULL);
++	init.num_parents = (parent_name ? 1 : 0);
++
++	/* struct clk_adjustable_rate assignments */
++	adjustable->adjustable_rate = adjustable_rate;
++	adjustable->fixed_accuracy = fixed_accuracy;
++	adjustable->hw.init = &init;
++
++	delta = (u64) adjustable_rate * (u64) fixed_accuracy;
++	do_div(delta, 1000000000U);
++
++	adjustable->max_rate = min_t(u64, adjustable_rate + delta, ULONG_MAX);
++	adjustable->min_rate = max_t(s64, adjustable_rate - delta, 0);
++
++	/* register the clock */
++	clk = clk_register(dev, &adjustable->hw);
++	if (IS_ERR(clk))
++		kfree(adjustable);
++
++	return clk;
++}
++
++static void clk_unregister_adjustable_rate(struct clk *clk)
++{
++	struct clk_hw *hw;
++
++	hw = __clk_get_hw(clk);
++	if (!hw)
++		return;
++
++	clk_unregister(clk);
++	kfree(to_clk_adjustable_rate(hw));
++}
++
++#ifdef CONFIG_OF
++/**
++ * of_adjustable_clk_setup() - Setup function for simple adjustable rate clock
++ */
++static struct clk *_of_adjustable_clk_setup(struct device_node *node)
++{
++	struct clk *clk;
++	const char *clk_name = node->name;
++	u32 rate;
++	u32 accuracy = 0;
++	int ret;
++
++	if (of_property_read_u32(node, "clock-frequency", &rate))
++		return ERR_PTR(-EIO);
++
++	if (of_property_read_u32(node, "clock-accuracy", &accuracy))
++		return ERR_PTR(-EIO);
++
++	of_property_read_string(node, "clock-output-names", &clk_name);
++
++	clk = clk_register_adjustable_rate_with_accuracy(NULL, clk_name, NULL,
++						    0, rate, accuracy);
++	if (IS_ERR(clk))
++		return clk;
++
++	ret = of_clk_add_provider(node, of_clk_src_simple_get, clk);
++	if (ret) {
++		clk_unregister_adjustable_rate(clk);
++		return ERR_PTR(ret);
++	}
++
++	return clk;
++}
++
++static void __init of_adjustable_clk_setup(struct device_node *node)
++{
++	if (!IS_ERR(_of_adjustable_clk_setup(node)))
++		of_node_set_flag(node, OF_POPULATED);
++}
++CLK_OF_DECLARE(adjustable_clk, "adjustable-clock", of_adjustable_clk_setup);
++
++static void of_adjustable_clk_remove(struct platform_device *pdev)
++{
++	struct clk *clk = platform_get_drvdata(pdev);
++
++	of_clk_del_provider(pdev->dev.of_node);
++	if (clk)
++		clk_unregister_adjustable_rate(clk);
++}
++
++static int of_adjustable_clk_probe(struct platform_device *pdev)
++{
++	struct clk *clk;
++
++	/*
++	 * This function is not executed when of_adjustable_clk_setup
++	 * succeeded.
++	 */
++
++	clk = _of_adjustable_clk_setup(pdev->dev.of_node);
++
++	if (IS_ERR(clk))
++		return PTR_ERR(clk);
++
++	platform_set_drvdata(pdev, clk);
++
++	return 0;
++}
++
++static const struct of_device_id of_adjustable_clk_ids[] = {
++	{ .compatible = "adjustable-clock" },
++	{ },
++};
++MODULE_DEVICE_TABLE(of, of_adjustable_clk_ids);
++
++static struct platform_driver of_adjustable_clk_driver = {
++	.driver = {
++		.name = "of_adjustable_clk",
++		.of_match_table = of_adjustable_clk_ids,
++	},
++	.probe = of_adjustable_clk_probe,
++	.remove = of_adjustable_clk_remove,
++};
++
++builtin_platform_driver(of_adjustable_clk_driver);
++#endif
+diff --git a/drivers/iio/adc/Kconfig b/drivers/iio/adc/Kconfig
+index 555c17a..4167028 100644
+--- a/drivers/iio/adc/Kconfig
++++ b/drivers/iio/adc/Kconfig
+@@ -1880,3 +1880,20 @@ config XILINX_AMS
+ 	  xilinx-ams.
+ 
+ endmenu
++
++config CF_AXI_ADC
++	bool "ADI CF AXI ADC for ANTSDR"
++	depends on IIO_BUFFER && DMA_ENGINE && SPI && COMMON_CLK && OF
++	select IIO_BUFFER_DMAENGINE
++
++config AD9361
++	bool "ADI AD9361/AD9363A/AD9364 PHY"
++	depends on CF_AXI_ADC && GPIOLIB
++
++config AD9361_EXT_BAND_CONTROL
++	bool "AD9361 external band control"
++	depends on AD9361
++
++config AD5660_MP
++	bool "MicroPhase FPGA AD5660 VCXO control"
++	depends on OF && HAS_IOMEM
+diff --git a/drivers/iio/adc/Makefile b/drivers/iio/adc/Makefile
+index d008f78..a59f6c4 100644
+--- a/drivers/iio/adc/Makefile
++++ b/drivers/iio/adc/Makefile
+@@ -163,3 +163,8 @@ obj-$(CONFIG_VIPERBOARD_ADC) += viperboard_adc.o
+ obj-$(CONFIG_XILINX_AMS) += xilinx-ams.o
+ xilinx-xadc-y := xilinx-xadc-core.o xilinx-xadc-events.o
+ obj-$(CONFIG_XILINX_XADC) += xilinx-xadc.o
++obj-$(CONFIG_CF_AXI_ADC) += cf_axi_adc_core.o
++ad9361_drv-y := ad9361.o ad9361_conv.o
++ad9361_drv-$(CONFIG_AD9361_EXT_BAND_CONTROL) += ad9361_ext_band_ctrl.o
++obj-$(CONFIG_AD9361) += ad9361_drv.o
++obj-$(CONFIG_AD5660_MP) += ad5660_mp.o
+diff --git a/drivers/iio/adc/cf_axi_adc.h b/drivers/iio/adc/cf_axi_adc.h
+new file mode 100644
+index 0000000..b264eaa
+--- /dev/null
++++ b/drivers/iio/adc/cf_axi_adc.h
+@@ -0,0 +1,321 @@
++/*
++ * ADI-AIM ADI ADC Interface Module
++ *
++ * Copyright 2012-2017 Analog Devices Inc.
++ *
++ * Licensed under the GPL-2.
++ *
++ * http://wiki.analog.com/resources/fpga/xilinx/fmc/ad9467
++ */
++
++#ifndef ADI_AXI_ADC_H_
++#define ADI_AXI_ADC_H_
++
++#include <linux/adi-axi-common.h>
++#include <linux/iio/iio.h>
++#include <linux/iio/adi-calibphase.h>
++
++/* ADC COMMON */
++
++#define ADI_REG_CONFIG 			0x000C
++#define ADI_IQCORRECTION_DISABLE	(1 << 0)
++#define ADI_DCFILTER_DISABLE		(1 << 1)
++#define ADI_DATAFORMAT_DISABLE		(1 << 2)
++#define ADI_USERPORTS_DISABLE		(1 << 3)
++#define ADI_MODE_1R1T			(1 << 4)
++#define ADI_DELAY_CONTROL_DISABLE 	(1 << 5)
++#define ADI_CMOS_OR_LVDS_N		(1 << 7)
++#define ADI_PPS_RECEIVER_ENABLE		(1 << 8)
++#define ADI_SCALECORRECTION_ONLY	(1 << 9)
++#define ADI_EXT_SYNC			(1 << 12)
++
++#define ADI_REG_RSTN			0x0040
++#define ADI_RSTN				(1 << 0)
++#define ADI_MMCM_RSTN 			(1 << 1)
++
++#define ADI_REG_CNTRL			0x0044
++#define ADI_NUM_LANES(x)                (((x) & 0x1F) << 8)
++#define ADI_SYNC			(1 << 3)
++#define ADI_R1_MODE			(1 << 2)
++#define ADI_DDR_EDGESEL			(1 << 1)
++#define ADI_PIN_MODE			(1 << 0)
++
++#define ADI_REG_CNTRL_2			0x0048
++#define ADI_EXT_SYNC_ARM		(1 << 1)
++#define ADI_EXT_SYNC_DISARM		(1 << 2)
++#define ADI_MANUAL_SYNC_REQUEST		(1 << 8)
++
++#define ADI_REG_CNTRL_3			0x004c
++#define ADI_CRC_EN			(1 << 8)
++
++#define ADI_REG_CLK_FREQ			0x0054
++#define ADI_CLK_FREQ(x)			(((x) & 0xFFFFFFFF) << 0)
++#define ADI_TO_CLK_FREQ(x)		(((x) >> 0) & 0xFFFFFFFF)
++
++#define ADI_REG_CLK_RATIO		0x0058
++#define ADI_CLK_RATIO(x)			(((x) & 0xFFFFFFFF) << 0)
++#define ADI_TO_CLK_RATIO(x)		(((x) >> 0) & 0xFFFFFFFF)
++
++#define ADI_REG_STATUS			0x005C
++#define ADI_MUX_PN_ERR			(1 << 3)
++#define ADI_MUX_PN_OOS			(1 << 2)
++#define ADI_MUX_OVER_RANGE		(1 << 1)
++#define ADI_STATUS			(1 << 0)
++
++#define ADI_REG_DELAY_CNTRL		0x0060	/* <= v8.0 */
++#define ADI_DELAY_SEL			(1 << 17)
++#define ADI_DELAY_RWN			(1 << 16)
++#define ADI_DELAY_ADDRESS(x)		(((x) & 0xFF) << 8)
++#define ADI_TO_DELAY_ADDRESS(x)		(((x) >> 8) & 0xFF)
++#define ADI_DELAY_WDATA(x)		(((x) & 0x1F) << 0)
++#define ADI_TO_DELAY_WDATA(x)		(((x) >> 0) & 0x1F)
++
++#define ADI_REG_DELAY_STATUS		0x0064 /* <= v8.0 */
++#define ADI_DELAY_LOCKED			(1 << 9)
++#define ADI_DELAY_STATUS			(1 << 8)
++#define ADI_DELAY_RDATA(x)		(((x) & 0x1F) << 0)
++#define ADI_TO_DELAY_RDATA(x)		(((x) >> 0) & 0x1F)
++
++#define ADI_REG_SYNC_STATUS		0x0068
++#define ADI_ADC_SYNC_STATUS		(1 << 0)
++
++#define ADI_REG_DRP_CNTRL		0x0070
++#define ADI_DRP_SEL			(1 << 29)
++#define ADI_DRP_RWN			(1 << 28)
++#define ADI_DRP_ADDRESS(x)		(((x) & 0xFFF) << 16)
++#define ADI_TO_DRP_ADDRESS(x)		(((x) >> 16) & 0xFFF)
++#define ADI_DRP_WDATA(x)			(((x) & 0xFFFF) << 0)
++#define ADI_TO_DRP_WDATA(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_DRP_STATUS		0x0074
++#define ADI_DRP_STATUS			(1 << 16)
++#define ADI_DRP_RDATA(x)			(((x) & 0xFFFF) << 0)
++#define ADI_TO_DRP_RDATA(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_DMA_STATUS		0x0088
++#define ADI_DMA_OVF			(1 << 2)
++#define ADI_DMA_UNF			(1 << 1)
++#define ADI_DMA_STATUS			(1 << 0)
++
++#define ADI_REG_DMA_BUSWIDTH		0x008C
++#define ADI_DMA_BUSWIDTH(x)		(((x) & 0xFFFFFFFF) << 0)
++#define ADI_TO_DMA_BUSWIDTH(x)		(((x) >> 0) & 0xFFFFFFFF)
++
++#define ADI_REG_USR_CNTRL_1		0x00A0
++#define ADI_USR_CHANMAX(x)		(((x) & 0xFF) << 0)
++#define ADI_TO_USR_CHANMAX(x)		(((x) >> 0) & 0xFF)
++
++#define ADI_REG_GP_CONTROL		0x00BC
++
++#define ADI_REG_CLOCKS_PER_PPS		0x00C0
++#define ADI_REG_CLOCKS_PER_PPS_STATUS	0x00C4
++#define ADI_CLOCKS_PER_PPS_STAT_INVAL	(1 << 0)
++
++/* ADC CHANNEL */
++
++#define ADI_REG_CHAN_CNTRL(c)		(0x0400 + (c) * 0x40)
++#define ADI_PN_SEL			(1 << 10) /* !v8.0 */
++#define ADI_IQCOR_ENB			(1 << 9)
++#define ADI_DCFILT_ENB			(1 << 8)
++#define ADI_FORMAT_SIGNEXT		(1 << 6)
++#define ADI_FORMAT_TYPE			(1 << 5)
++#define ADI_FORMAT_ENABLE		(1 << 4)
++#define ADI_PN23_TYPE			(1 << 1) /* !v8.0 */
++#ifndef ADI_ENABLE
++#define ADI_ENABLE			(1 << 0)
++#endif
++
++#define ADI_REG_CHAN_STATUS(c)		(0x0404 + (c) * 0x40)
++#define ADI_PN_ERR			(1 << 2)
++#define ADI_PN_OOS			(1 << 1)
++#define ADI_OVER_RANGE			(1 << 0)
++
++#define ADI_REG_CHAN_RAW_DATA(c)	(0x0408 + (c) * 0x40)
++
++#define ADI_REG_CHAN_CNTRL_1(c)		(0x0410 + (c) * 0x40)
++#define ADI_DCFILT_OFFSET(x)		(((x) & 0xFFFF) << 16)
++#define ADI_TO_DCFILT_OFFSET(x)		(((x) >> 16) & 0xFFFF)
++#define ADI_DCFILT_COEFF(x)		(((x) & 0xFFFF) << 0)
++#define ADI_TO_DCFILT_COEFF(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_CHAN_CNTRL_2(c)		(0x0414 + (c) * 0x40)
++#define ADI_IQCOR_COEFF_1(x)		(((x) & 0xFFFF) << 16)
++#define ADI_TO_IQCOR_COEFF_1(x)		(((x) >> 16) & 0xFFFF)
++#define ADI_IQCOR_COEFF_2(x)		(((x) & 0xFFFF) << 0)
++#define ADI_TO_IQCOR_COEFF_2(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_CHAN_CNTRL_3(c)		(0x0418 + (c) * 0x40) /* v8.0 */
++#define ADI_ADC_PN_SEL(x)		(((x) & 0xF) << 16)
++#define ADI_TO_ADC_PN_SEL(x)		(((x) >> 16) & 0xF)
++#define ADI_ADC_DATA_SEL(x)		(((x) & 0xF) << 0)
++#define ADI_TO_ADC_DATA_SEL(x)		(((x) >> 0) & 0xF)
++
++#define ADI_SOFTSPAN(c)			(0x0428 + (c) * 0x40)
++
++enum adc_pn_sel {
++	ADC_PN9 = 0,
++	ADC_PN23A = 1,
++	ADC_PN7 = 4,
++	ADC_PN15 = 5,
++	ADC_PN23 = 6,
++	ADC_PN31 = 7,
++	ADC_PN_CUSTOM = 9,
++	ADC_PN_RAMP_NIBBLE = 10,
++	ADC_PN_RAMP_16 = 11,
++	ADC_PN_OFF = 12,
++};
++
++enum adc_data_sel {
++	ADC_DATA_SEL_NORM,
++	ADC_DATA_SEL_LB, /* DAC loopback */
++	ADC_DATA_SEL_RAMP, /* TBD */
++};
++
++#define ADI_REG_CHAN_USR_CNTRL_1(c)		(0x0420 + (c) * 0x40)
++#define ADI_USR_DATATYPE_BE			(1 << 25)
++#define ADI_USR_DATATYPE_SIGNED			(1 << 24)
++#define ADI_USR_DATATYPE_SHIFT(x)		(((x) & 0xFF) << 16)
++#define ADI_TO_USR_DATATYPE_SHIFT(x)		(((x) >> 16) & 0xFF)
++#define ADI_USR_DATATYPE_TOTAL_BITS(x)		(((x) & 0xFF) << 8)
++#define ADI_TO_USR_DATATYPE_TOTAL_BITS(x)	(((x) >> 8) & 0xFF)
++#define ADI_USR_DATATYPE_BITS(x)			(((x) & 0xFF) << 0)
++#define ADI_TO_USR_DATATYPE_BITS(x)		(((x) >> 0) & 0xFF)
++
++#define ADI_REG_CHAN_USR_CNTRL_2(c)		(0x0424 + (c) * 0x40)
++#define ADI_USR_DECIMATION_M(x)			(((x) & 0xFFFF) << 16)
++#define ADI_TO_USR_DECIMATION_M(x)		(((x) >> 16) & 0xFFFF)
++#define ADI_USR_DECIMATION_N(x)			(((x) & 0xFFFF) << 0)
++#define ADI_TO_USR_DECIMATION_N(x)		(((x) >> 0) & 0xFFFF)
++
++/* PCORE Version > 8.00 */
++#define ADI_REG_DELAY(l)				(0x0800 + (l) * 0x4)
++
++/* debugfs direct register access */
++#define DEBUGFS_DRA_PCORE_REG_MAGIC	0x80000000
++
++#define AXIADC_MAX_CHANNEL		128
++
++#include <linux/mutex.h>
++#include <linux/spi/spi.h>
++#include <linux/clk/clkscale.h>
++
++struct axiadc_state;
++
++struct axiadc_chip_info {
++	unsigned int			id;
++	char				*name;
++	unsigned			num_channels;
++	unsigned 		num_shadow_slave_channels;
++	const unsigned long 	*scan_masks;
++	const int			(*scale_table)[2];
++	int				num_scales;
++	int				resolution;
++	int				max_testmode;
++	unsigned long			max_rate;
++	struct iio_chan_spec		channel[AXIADC_MAX_CHANNEL];
++};
++
++struct axiadc_converter {
++	struct spi_device 	*spi;
++	struct clk 		*clk;
++	struct clock_scale		adc_clkscale;
++	struct clk		*lane_clk;
++	struct clk		*sysref_clk;
++	struct clk		*out_clk;
++	void 			*phy;
++	struct gpio_desc		*pwrdown_gpio;
++	struct gpio_desc		*reset_gpio;
++	unsigned			id;
++	unsigned			adc_output_mode;
++	unsigned 		testmode[AXIADC_MAX_CHANNEL];
++	unsigned			scratch_reg[AXIADC_MAX_CHANNEL];
++	unsigned long 		adc_clk;
++	const struct axiadc_chip_info	*chip_info;
++
++	struct delayed_work	watchdog_work;
++	bool			sample_rate_read_only;
++	bool			running;
++
++	int (*reg_access)(struct iio_dev *indio_dev, unsigned int reg,
++		unsigned int writeval, unsigned int *readval);
++
++	struct iio_chan_spec const	*channels;
++	int				num_channels;
++	const struct attribute_group	*attrs;
++	struct iio_dev 	*indio_dev;
++	/*
++	 * shared lock between the converter and axi_adc to sync
++	 * accesses/configurations to/with the IP core. The axi_adc driver is
++	 * responsible to initialize this lock.
++	 */
++	struct mutex lock;
++	int (*read_raw)(struct iio_dev *indio_dev,
++			struct iio_chan_spec const *chan,
++			int *val,
++			int *val2,
++			long mask);
++
++	int (*write_raw)(struct iio_dev *indio_dev,
++			 struct iio_chan_spec const *chan,
++			 int val,
++			 int val2,
++			 long mask);
++
++	int (*read_event_value)(struct iio_dev *indio_dev,
++			struct iio_chan_spec const *chan,
++			enum iio_event_type type,
++			enum iio_event_direction dir,
++			enum iio_event_info info,
++			int *val,
++			int *val2);
++
++	int (*write_event_value)(struct iio_dev *indio_dev,
++			struct iio_chan_spec const *chan,
++			enum iio_event_type type,
++			enum iio_event_direction dir,
++			enum iio_event_info info,
++			int val,
++			int val2);
++
++	int (*read_event_config)(struct iio_dev *indio_dev,
++			const struct iio_chan_spec *chan,
++			enum iio_event_type type,
++			enum iio_event_direction dir);
++
++	int (*write_event_config)(struct iio_dev *indio_dev,
++			const struct iio_chan_spec *chan,
++			enum iio_event_type type,
++			enum iio_event_direction dir,
++			int state);
++
++	int (*read_label)(struct iio_dev *indio_dev,
++			const struct iio_chan_spec *chan, char *label);
++
++	int (*post_setup)(struct iio_dev *indio_dev);
++	int (*post_iio_register)(struct iio_dev *indio_dev);
++	int (*set_pnsel)(struct iio_dev *indio_dev, unsigned chan,
++			enum adc_pn_sel sel);
++};
++
++
++
++struct axiadc_converter *to_converter(struct device *dev);
++
++/*
++ * IO accessors
++ */
++
++void axiadc_write(struct axiadc_state *st, unsigned int reg, unsigned int val);
++unsigned int axiadc_read(struct axiadc_state *st, unsigned int reg);
++void axiadc_slave_write(struct axiadc_state *st, unsigned int reg,
++			unsigned int val);
++unsigned int axiadc_slave_read(struct axiadc_state *st, unsigned int reg);
++
++void axiadc_idelay_set(struct axiadc_state *st, unsigned int lane,
++		       unsigned int val);
++
++int axiadc_set_pnsel(struct axiadc_state *st, int channel, enum adc_pn_sel sel);
++enum adc_pn_sel axiadc_get_pnsel(struct axiadc_state *st,
++			       int channel, const char **name);
++
++#endif /* ADI_AXI_ADC_H_ */
+diff --git a/drivers/iio/adc/cf_axi_adc_core.c b/drivers/iio/adc/cf_axi_adc_core.c
+new file mode 100644
+index 0000000..57b07d2
+--- /dev/null
++++ b/drivers/iio/adc/cf_axi_adc_core.c
+@@ -0,0 +1,1147 @@
++/*
++ * AXI_ADC ADI ADC Interface Module
++ *
++ * Copyright 2012 Analog Devices Inc.
++ *
++ * Licensed under the GPL-2.
++ *
++ * http://wiki.analog.com/resources/fpga/xilinx/fmc/ad9467
++ */
++
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/errno.h>
++#include <linux/slab.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/wait.h>
++#include <linux/spi/spi.h>
++#include <linux/dma-mapping.h>
++#include <linux/dmaengine.h>
++#include <linux/delay.h>
++#include <linux/debugfs.h>
++#include <linux/uaccess.h>
++#include <linux/clk.h>
++#include <linux/platform_device.h>
++#include <linux/of.h>
++
++#include <linux/iio/iio.h>
++#include <linux/iio/sysfs.h>
++#include <linux/iio/buffer.h>
++#include <linux/iio/buffer_impl.h>
++#include <linux/iio/buffer-dma.h>
++#include <linux/iio/buffer-dmaengine.h>
++
++
++#include "cf_axi_adc.h"
++
++const unsigned int decimation_factors_available[] = {1, 8};
++
++struct axiadc_core_info {
++	unsigned int version;
++};
++
++struct axiadc_state {
++	resource_size_t			regs_size;
++	struct device 			*dev_spi;
++	struct iio_info			iio_info;
++	struct clk 			*clk;
++	struct gpio_desc		*gpio_decimation;
++	void __iomem			*regs;
++	void __iomem			*slave_regs;
++	unsigned int			max_usr_channel;
++	unsigned int			id;
++	unsigned int			pcore_version;
++	unsigned int			decimation_factor;
++	unsigned long long		adc_clk;
++	unsigned int			have_slave_channels;
++	bool				additional_channel;
++	bool				dp_disable;
++	bool				ext_sync_avail;
++
++	struct iio_chan_spec		channels[AXIADC_MAX_CHANNEL];
++};
++
++struct axiadc_converter *to_converter(struct device *dev)
++{
++	struct axiadc_converter *conv = spi_get_drvdata(to_spi_device(dev));
++
++	if (conv)
++		return conv;
++
++	return ERR_PTR(-ENODEV);
++}
++EXPORT_SYMBOL_GPL(to_converter);
++
++void axiadc_write(struct axiadc_state *st, unsigned reg, unsigned val)
++{
++	iowrite32(val, st->regs + reg);
++}
++EXPORT_SYMBOL_GPL(axiadc_write);
++
++unsigned int axiadc_read(struct axiadc_state *st, unsigned reg)
++{
++	return ioread32(st->regs + reg);
++}
++EXPORT_SYMBOL_GPL(axiadc_read);
++
++void axiadc_slave_write(struct axiadc_state *st, unsigned reg, unsigned val)
++{
++	iowrite32(val, st->slave_regs + reg);
++}
++EXPORT_SYMBOL_GPL(axiadc_slave_write);
++
++unsigned int axiadc_slave_read(struct axiadc_state *st, unsigned reg)
++{
++	return ioread32(st->slave_regs + reg);
++}
++EXPORT_SYMBOL_GPL(axiadc_slave_read);
++
++void axiadc_idelay_set(struct axiadc_state *st, unsigned lane, unsigned val)
++{
++	axiadc_write(st, ADI_REG_DELAY(lane), val);
++}
++EXPORT_SYMBOL_GPL(axiadc_idelay_set);
++
++static int axiadc_chan_to_regoffset(struct iio_chan_spec const *chan)
++{
++	if (chan->modified)
++		return chan->scan_index;
++
++	return chan->channel;
++}
++
++int axiadc_set_pnsel(struct axiadc_state *st, int channel, enum adc_pn_sel sel)
++{
++	unsigned reg;
++
++	reg = axiadc_read(st, ADI_REG_CHAN_CNTRL_3(channel));
++	reg &= ~ADI_ADC_PN_SEL(~0);
++	reg |= ADI_ADC_PN_SEL(sel);
++	axiadc_write(st, ADI_REG_CHAN_CNTRL_3(channel), reg);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(axiadc_set_pnsel);
++
++enum adc_pn_sel axiadc_get_pnsel(struct axiadc_state *st,
++			       int channel, const char **name)
++{
++	unsigned val;
++	const char *ident[] = {"PN9", "PN23A", "UNDEF", "UNDEF",
++			"PN7", "PN15", "PN23", "PN31", "UNDEF", "PN_CUSTOM"};
++
++	val = ADI_TO_ADC_PN_SEL(axiadc_read(st, ADI_REG_CHAN_CNTRL_3(channel)));
++
++	if (name) {
++		if (val >= ARRAY_SIZE(ident))
++			*name = "UNDEF";
++		else
++			*name = ident[val];
++	}
++
++	return val;
++}
++
++static unsigned int axiadc_num_phys_channels(struct axiadc_state *st)
++{
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++	return conv->chip_info->num_channels - st->have_slave_channels;
++}
++
++static ssize_t axiadc_debugfs_pncheck_read(struct file *file, char __user *userbuf,
++			      size_t count, loff_t *ppos)
++{
++	struct iio_dev *indio_dev = file->private_data;
++	struct axiadc_state *st = iio_priv(indio_dev);
++	char buf[1000];
++	const char *pn_name;
++	ssize_t len = 0;
++	unsigned stat, i;
++
++	for (i = 0; i < axiadc_num_phys_channels(st); i++) {
++		stat = axiadc_read(st, ADI_REG_CHAN_STATUS(i));
++		axiadc_get_pnsel(st, i, &pn_name);
++
++		len += sprintf(buf + len, "CH%d : %s : %s %s\n", i, pn_name,
++			(stat & ADI_PN_OOS) ? "Out of Sync :" : "In Sync :",
++			(stat & (ADI_PN_ERR | ADI_PN_OOS)) ? "PN Error" : "OK");
++		axiadc_write(st, ADI_REG_CHAN_STATUS(i), ~0);
++		if (len > 955)
++			return -ENOMEM;
++	}
++
++	return simple_read_from_buffer(userbuf, count, ppos, buf, len);
++}
++
++static ssize_t axiadc_debugfs_pncheck_write(struct file *file,
++		     const char __user *userbuf, size_t count, loff_t *ppos)
++{
++	struct iio_dev *indio_dev = file->private_data;
++	struct axiadc_state *st = iio_priv(indio_dev);
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++	enum adc_pn_sel mode;
++	unsigned int i;
++	char buf[80], *p = buf;
++
++	count = min_t(size_t, count, (sizeof(buf)-1));
++	if (copy_from_user(p, userbuf, count))
++		return -EFAULT;
++
++	p[count] = 0;
++
++	if (sysfs_streq(p, "PN9"))
++		mode = ADC_PN9;
++	else if (sysfs_streq(p, "PN23"))
++		mode = ADC_PN23A;
++	else
++		mode = ADC_PN_OFF;
++
++	mutex_lock(&conv->lock);
++
++	for (i = 0; i < axiadc_num_phys_channels(st); i++) {
++		if (conv->set_pnsel)
++			conv->set_pnsel(indio_dev, i, mode);
++
++		if (mode != ADC_PN_OFF)
++			axiadc_set_pnsel(st, i, mode);
++	}
++
++	mdelay(1);
++
++	for (i = 0; i < axiadc_num_phys_channels(st); i++)
++		axiadc_write(st, ADI_REG_CHAN_STATUS(i), ~0);
++
++	mutex_unlock(&conv->lock);
++
++	return count;
++}
++
++static const struct file_operations axiadc_debugfs_pncheck_fops = {
++	.open = simple_open,
++	.read = axiadc_debugfs_pncheck_read,
++	.write = axiadc_debugfs_pncheck_write,
++};
++
++static int axiadc_reg_access(struct iio_dev *indio_dev,
++			      unsigned reg, unsigned writeval,
++			      unsigned *readval)
++{
++	struct axiadc_state *st = iio_priv(indio_dev);
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++	int ret;
++
++	if (IS_ERR(conv))
++		return PTR_ERR(conv);
++	if ((reg & DEBUGFS_DRA_PCORE_REG_MAGIC) &&
++	    ((reg & 0x3) || (reg & 0xffff) + sizeof(u32) > st->regs_size))
++		return -EINVAL;
++
++	mutex_lock(&conv->lock);
++
++	if (!(reg & DEBUGFS_DRA_PCORE_REG_MAGIC)) {
++		if (!conv->reg_access)
++			ret = -ENODEV;
++		else
++			ret = conv->reg_access(indio_dev, reg, writeval, readval);
++	} else {
++		if (readval == NULL)
++			axiadc_write(st, reg & 0xFFFF, writeval);
++		else
++			*readval = axiadc_read(st, reg & 0xFFFF);
++		ret = 0;
++	}
++	mutex_unlock(&conv->lock);
++
++	return ret;
++}
++
++static int axiadc_decimation_set(struct axiadc_state *st,
++				 unsigned int decimation_factor)
++{
++	int ret = 0;
++	u32 reg;
++
++	switch (decimation_factor) {
++		case 1:
++		case 8:
++			reg = axiadc_read(st, ADI_REG_GP_CONTROL);
++
++			if (decimation_factor == 8)
++				reg |= BIT(0);
++			else
++				reg &= ~BIT(0);
++
++			if (st->gpio_decimation)
++				gpiod_set_value(st->gpio_decimation,
++						reg & BIT(0));
++			else
++				axiadc_write(st, ADI_REG_GP_CONTROL, reg);
++			st->decimation_factor = decimation_factor;
++			break;
++		default:
++			ret = -EINVAL;
++	}
++
++	return ret;
++}
++
++static int axiadc_get_parent_sampling_frequency(struct axiadc_state *st, unsigned long *freq)
++{
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++	int ret = 0;
++
++	if (conv->clk)
++		*freq = clk_get_rate(conv->clk);
++	else
++		ret = -ENODEV;
++
++	return ret;
++}
++
++static ssize_t axiadc_decimation_store(struct axiadc_state *st,
++				       unsigned long frequency)
++{
++	unsigned long parent, val;
++	int i, ret;
++
++	if (!frequency)
++		return -EINVAL;
++
++	ret = axiadc_get_parent_sampling_frequency(st, &parent);
++	if (ret < 0)
++		return ret;
++
++	val = DIV_ROUND_CLOSEST(parent, frequency);
++
++	for (i = 0; i < ARRAY_SIZE(decimation_factors_available); i++) {
++		if (val == decimation_factors_available[i])
++			return axiadc_decimation_set(st, val);
++	}
++
++	return -EINVAL;
++}
++
++static ssize_t axiadc_sampling_frequency_available(struct device *dev,
++						   struct device_attribute *attr,
++						   char *buf)
++{
++	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
++	struct axiadc_state *st = iio_priv(indio_dev);
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++	unsigned long freq;
++	int i, ret;
++
++	if (!st->decimation_factor)
++		return -ENODEV;
++
++	mutex_lock(&conv->lock);
++	ret = axiadc_get_parent_sampling_frequency(st, &freq);
++	if (ret < 0) {
++		mutex_unlock(&conv->lock);
++		return ret;
++	}
++
++	for (ret = 0, i = 0; i < ARRAY_SIZE(decimation_factors_available); i++)
++		ret += snprintf(buf + ret, PAGE_SIZE - ret, "%ld ",
++				freq / decimation_factors_available[i]);
++
++	ret += snprintf(&buf[ret], PAGE_SIZE - ret, "\n");
++
++	mutex_unlock(&conv->lock);
++
++	return ret;
++}
++
++static const char * const axiadc_sync_ctrls[] = {
++	"arm", "disarm", "trigger_manual",
++};
++
++static ssize_t axiadc_sync_start_store(struct device *dev,
++				 struct device_attribute *attr,
++				 const char *buf, size_t len)
++{
++	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
++	struct axiadc_state *st = iio_priv(indio_dev);
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++	int ret;
++
++	ret = sysfs_match_string(axiadc_sync_ctrls, buf);
++	if (ret < 0)
++		return ret;
++
++	mutex_lock(&conv->lock);
++	if (st->ext_sync_avail) {
++		switch (ret) {
++		case 0:
++			axiadc_write(st, ADI_REG_CNTRL_2, ADI_EXT_SYNC_ARM);
++			break;
++		case 1:
++			axiadc_write(st, ADI_REG_CNTRL_2, ADI_EXT_SYNC_DISARM);
++			break;
++		case 2:
++			axiadc_write(st, ADI_REG_CNTRL_2, ADI_MANUAL_SYNC_REQUEST);
++			break;
++		default:
++			ret = -EINVAL;
++		}
++	} else if (ret == 0) {
++		u32 reg;
++
++		reg = axiadc_read(st, ADI_REG_CNTRL);
++		axiadc_write(st, ADI_REG_CNTRL, reg | ADI_SYNC);
++	}
++	mutex_unlock(&conv->lock);
++
++	return ret < 0 ? ret : len;
++}
++
++static ssize_t axiadc_sync_start_show(struct device *dev,
++				      struct device_attribute *attr,
++				      char *buf)
++{
++	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
++	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
++	struct axiadc_state *st = iio_priv(indio_dev);
++	u32 reg;
++
++	switch ((u32)this_attr->address) {
++	case 0:
++		reg = axiadc_read(st, ADI_REG_SYNC_STATUS);
++
++		return sprintf(buf, "%s\n", reg & ADI_ADC_SYNC_STATUS ?
++			axiadc_sync_ctrls[0] : axiadc_sync_ctrls[1]);
++	case 1:
++		if (st->ext_sync_avail)
++			return sprintf(buf, "arm disarm trigger_manual\n");
++		else
++			return sprintf(buf, "arm\n");
++	default:
++		return -EINVAL;
++	}
++
++	return -EINVAL;
++}
++
++static IIO_DEVICE_ATTR(sync_start_enable, 0644,
++		       axiadc_sync_start_show,
++		       axiadc_sync_start_store,
++		       0);
++
++static IIO_DEVICE_ATTR(sync_start_enable_available, 0444,
++		       axiadc_sync_start_show,
++		       NULL,
++		       1);
++
++static IIO_DEVICE_ATTR(in_voltage_sampling_frequency_available, S_IRUGO,
++		       axiadc_sampling_frequency_available,
++		       NULL,
++		       0);
++
++static struct attribute *axiadc_attributes[] = {
++	&iio_dev_attr_sync_start_enable.dev_attr.attr,
++	&iio_dev_attr_sync_start_enable_available.dev_attr.attr,
++	&iio_dev_attr_in_voltage_sampling_frequency_available.dev_attr.attr,
++	NULL,
++};
++
++static const struct attribute_group axiadc_dec_attribute_group = {
++	.attrs = axiadc_attributes,
++};
++
++static int axiadc_read_raw(struct iio_dev *indio_dev,
++			   struct iio_chan_spec const *chan,
++			   int *val,
++			   int *val2,
++			   long m)
++{
++	struct axiadc_state *st = iio_priv(indio_dev);
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++	int ret, sign;
++	unsigned tmp, phase = 0, channel;
++	unsigned long long llval;
++
++	channel = axiadc_chan_to_regoffset(chan);
++
++	switch (m) {
++	case ADI_CALIBPHASE:
++		phase = 1;
++		fallthrough;
++	case IIO_CHAN_INFO_CALIBSCALE:
++		tmp = axiadc_read(st, ADI_REG_CHAN_CNTRL_2(channel));
++		/*  format is 1.1.14 (sign, integer and fractional bits) */
++
++		if (!((phase + channel) % 2)) {
++			tmp = ADI_TO_IQCOR_COEFF_1(tmp);
++		} else {
++			tmp = ADI_TO_IQCOR_COEFF_2(tmp);
++		}
++
++		if (tmp & 0x8000)
++			sign = -1;
++		else
++			sign = 1;
++
++		if (tmp & 0x4000)
++			*val = 1 * sign;
++		else
++			*val = 0;
++
++		tmp &= ~0xC000;
++
++		llval = tmp * 1000000ULL + (0x4000 / 2);
++		do_div(llval, 0x4000);
++		if (*val == 0)
++			*val2 = llval * sign;
++		else
++			*val2 = llval;
++
++		return IIO_VAL_INT_PLUS_MICRO;
++
++	case IIO_CHAN_INFO_CALIBBIAS:
++		tmp = axiadc_read(st, ADI_REG_CHAN_CNTRL_1(channel));
++		*val = (short)ADI_TO_DCFILT_OFFSET(tmp);
++
++		return IIO_VAL_INT;
++	case IIO_CHAN_INFO_HIGH_PASS_FILTER_3DB_FREQUENCY:
++		/*
++		 * approx: F_cut = C * Fsample / (2 * pi)
++		 */
++
++		tmp = axiadc_read(st, ADI_REG_CHAN_CNTRL(channel));
++		if (!(tmp & ADI_DCFILT_ENB)) {
++			*val = 0;
++			return IIO_VAL_INT;
++		}
++
++		tmp = axiadc_read(st, ADI_REG_CHAN_CNTRL_1(channel));
++		llval = ADI_TO_DCFILT_COEFF(tmp) * (unsigned long long)conv->adc_clk;
++		do_div(llval, 102944); /* 2 * pi * 0x4000 */
++		*val = llval;
++
++		return IIO_VAL_INT;
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		*val2 = 0;
++		ret = conv->read_raw(indio_dev, chan, val, val2, m);
++		llval = (((u64)*val2) << 32) | (u32)*val;
++
++		if (ret < 0 || !llval) {
++			tmp = ADI_TO_CLK_FREQ(axiadc_read(st, ADI_REG_CLK_FREQ));
++			llval = tmp * 100000000ULL /* FIXME */ * ADI_TO_CLK_RATIO(axiadc_read(st, ADI_REG_CLK_RATIO));
++			llval = llval >> 16;
++		}
++
++		if (chan->extend_name && !strcmp(chan->extend_name, "user_logic")) {
++			tmp = axiadc_read(st,
++				ADI_REG_CHAN_USR_CNTRL_2(channel));
++
++			llval = ADI_TO_USR_DECIMATION_M(tmp) * conv->adc_clk;
++			do_div(llval, ADI_TO_USR_DECIMATION_N(tmp));
++		}
++
++		if (st->decimation_factor)
++			do_div(llval, st->decimation_factor);
++
++		*val = lower_32_bits(llval);
++		*val2 = upper_32_bits(llval);
++
++		return IIO_VAL_INT_64;
++	default:
++		return conv->read_raw(indio_dev, chan, val, val2, m);
++
++	}
++
++	return -EINVAL;
++}
++
++static int axiadc_write_raw(struct iio_dev *indio_dev,
++			       struct iio_chan_spec const *chan,
++			       int val,
++			       int val2,
++			       long mask)
++{
++	struct axiadc_state *st = iio_priv(indio_dev);
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++	unsigned fract, tmp, phase = 0, channel;
++	unsigned long long llval;
++
++	channel = axiadc_chan_to_regoffset(chan);
++
++	switch (mask) {
++	case ADI_CALIBPHASE:
++		phase = 1;
++		fallthrough;
++	case IIO_CHAN_INFO_CALIBSCALE:
++		/*  format is 1.1.14 (sign, integer and fractional bits) */
++		switch (val) {
++		case 1:
++			fract = 0x4000;
++			break;
++		case -1:
++			fract = 0xC000;
++			break;
++		case 0:
++			fract = 0;
++			if (val2 < 0) {
++				fract = 0x8000;
++				val2 *= -1;
++			}
++			break;
++		default:
++			return -EINVAL;
++		}
++
++		llval = (unsigned long long)val2 * 0x4000UL + (1000000UL / 2);
++		do_div(llval, 1000000UL);
++		fract |= llval;
++
++		tmp = axiadc_read(st, ADI_REG_CHAN_CNTRL_2(channel));
++
++		if (!((channel + phase) % 2)) {
++			tmp &= ~ADI_IQCOR_COEFF_1(~0);
++			tmp |= ADI_IQCOR_COEFF_1(fract);
++		} else {
++			tmp &= ~ADI_IQCOR_COEFF_2(~0);
++			tmp |= ADI_IQCOR_COEFF_2(fract);
++		}
++
++		axiadc_write(st, ADI_REG_CHAN_CNTRL_2(channel), tmp);
++
++		return 0;
++
++	case IIO_CHAN_INFO_HIGH_PASS_FILTER_3DB_FREQUENCY:
++		/* C = 1 – e^(-2 * pi * F_cut / Fsample)
++		 * approx: C = 2 * pi * F_cut / Fsample
++		 */
++
++		tmp = axiadc_read(st, ADI_REG_CHAN_CNTRL(channel));
++
++		if (val == 0 && val2 == 0) {
++			tmp &= ~ADI_DCFILT_ENB;
++			axiadc_write(st, ADI_REG_CHAN_CNTRL(channel), tmp);
++			return 0;
++		}
++
++		tmp |= ADI_DCFILT_ENB;
++
++		llval = 102944ULL * val; /* 2 * pi * 0x4000 * val */
++		do_div(llval, conv->adc_clk);
++
++		axiadc_write(st, ADI_REG_CHAN_CNTRL_1(channel),
++			     ADI_DCFILT_COEFF(clamp_t(unsigned short, llval, 1, 0x4000)));
++		axiadc_write(st, ADI_REG_CHAN_CNTRL(channel), tmp);
++
++		return 0;
++
++	case IIO_CHAN_INFO_CALIBBIAS:
++		tmp = axiadc_read(st, ADI_REG_CHAN_CNTRL_1(channel));
++		tmp &= ~ADI_DCFILT_OFFSET(~0);
++		tmp |= ADI_DCFILT_OFFSET((short)val);
++
++		axiadc_write(st, ADI_REG_CHAN_CNTRL_1(channel), tmp);
++		return 0;
++
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		if (st->decimation_factor)
++			return axiadc_decimation_store(st, val);
++
++		return conv->write_raw(indio_dev, chan, val, val2, mask);
++
++	default:
++		return conv->write_raw(indio_dev, chan, val, val2, mask);
++	}
++}
++
++static int axiadc_read_event_value(struct iio_dev *indio_dev,
++	const struct iio_chan_spec *chan, enum iio_event_type type,
++	enum iio_event_direction dir, enum iio_event_info info, int *val,
++	int *val2)
++{
++	struct axiadc_state *st = iio_priv(indio_dev);
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++
++	if (conv->read_event_value)
++		return conv->read_event_value(indio_dev, chan,
++				type, dir, info, val, val2);
++	else
++		return -ENOSYS;
++}
++
++static int axiadc_write_event_value(struct iio_dev *indio_dev,
++	const struct iio_chan_spec *chan, enum iio_event_type type,
++	enum iio_event_direction dir, enum iio_event_info info, int val,
++	int val2)
++{
++	struct axiadc_state *st = iio_priv(indio_dev);
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++
++	if (conv->write_event_value)
++		return conv->write_event_value(indio_dev, chan,
++				type, dir, info, val, val2);
++	else
++		return -ENOSYS;
++}
++
++static int axiadc_read_event_config(struct iio_dev *indio_dev,
++				    const struct iio_chan_spec *chan,
++				    enum iio_event_type type,
++				    enum iio_event_direction dir)
++{
++	struct axiadc_state *st = iio_priv(indio_dev);
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++
++	if (conv->read_event_config)
++		return conv->read_event_config(indio_dev, chan, type, dir);
++	else
++		return -ENOSYS;
++}
++
++static int axiadc_write_event_config(struct iio_dev *indio_dev,
++				     const struct iio_chan_spec *chan,
++				     enum iio_event_type type,
++				     enum iio_event_direction dir,
++				     bool state)
++{
++	struct axiadc_state *st = iio_priv(indio_dev);
++	struct axiadc_converter *conv = to_converter(st->dev_spi);
++
++	if (conv->write_event_config)
++		return conv->write_event_config(indio_dev,
++				chan, type, dir, state);
++	else
++		return -ENOSYS;
++}
++
++static int axiadc_update_scan_mode(struct iio_dev *indio_dev,
++	const unsigned long *scan_mask)
++{
++	struct axiadc_state *st = iio_priv(indio_dev);
++	unsigned i, ctrl;
++
++	for (i = 0; i < iio_get_masklength(indio_dev); i++) {
++		if (i > (st->have_slave_channels - 1))
++			ctrl = axiadc_slave_read(st,
++				ADI_REG_CHAN_CNTRL(i - st->have_slave_channels));
++		else
++			ctrl = axiadc_read(st, ADI_REG_CHAN_CNTRL(i));
++
++		if (test_bit(i, scan_mask))
++			ctrl |= ADI_ENABLE;
++		else
++			ctrl &= ~ADI_ENABLE;
++
++
++		if (i > (st->have_slave_channels - 1))
++			axiadc_slave_write(st,
++				ADI_REG_CHAN_CNTRL(i - st->have_slave_channels),
++				ctrl);
++		else
++			axiadc_write(st, ADI_REG_CHAN_CNTRL(i), ctrl);
++	}
++
++	return 0;
++}
++
++static int axiadc_channel_setup(struct iio_dev *indio_dev,
++				const struct iio_chan_spec *adc_channels,
++				unsigned adc_chan_num)
++{
++	struct axiadc_state *st = iio_priv(indio_dev);
++	unsigned i, cnt, usr_ctrl;
++
++	st->max_usr_channel = ADI_USR_CHANMAX(axiadc_read(st, ADI_REG_USR_CNTRL_1));
++	st->max_usr_channel = 0; /* FIXME */
++
++	for (i = 0, cnt = 0; i < adc_chan_num; i++)
++		st->channels[cnt++] = adc_channels[i];
++
++	if (st->additional_channel && cnt < AXIADC_MAX_CHANNEL) {
++		st->channels[cnt] = adc_channels[0];
++		st->channels[cnt].channel = cnt;
++		st->channels[cnt].scan_index = cnt;
++		cnt++;
++	}
++
++	for (i = 0; i < st->max_usr_channel; i++) {
++		usr_ctrl = axiadc_read(st, ADI_REG_CHAN_USR_CNTRL_1(cnt));
++		st->channels[cnt].type = IIO_VOLTAGE;
++		st->channels[cnt].indexed = 1,
++		st->channels[cnt].channel = cnt;
++		st->channels[cnt].scan_index = cnt;
++		st->channels[cnt].info_mask_separate = BIT(IIO_CHAN_INFO_SAMP_FREQ);
++		st->channels[cnt].extend_name = "user_logic";
++		st->channels[cnt].scan_type.sign = (usr_ctrl & ADI_USR_DATATYPE_SIGNED) ? 's' : 'u';
++		st->channels[cnt].scan_type.realbits = ADI_TO_USR_DATATYPE_BITS(usr_ctrl);
++		st->channels[cnt].scan_type.storagebits = ADI_TO_USR_DATATYPE_TOTAL_BITS(usr_ctrl);
++		st->channels[cnt].scan_type.shift = ADI_TO_USR_DATATYPE_SHIFT(usr_ctrl);
++		st->channels[cnt].scan_type.endianness = (usr_ctrl & ADI_USR_DATATYPE_BE) ? IIO_BE : IIO_LE;
++		cnt++;
++	}
++
++	indio_dev->channels = st->channels;
++	indio_dev->num_channels = cnt;
++
++	return 0;
++}
++
++static struct iio_info axiadc_info = {
++	.read_raw = &axiadc_read_raw,
++	.write_raw = &axiadc_write_raw,
++	.read_event_value = &axiadc_read_event_value,
++	.write_event_value = &axiadc_write_event_value,
++	.read_event_config = &axiadc_read_event_config,
++	.write_event_config = &axiadc_write_event_config,
++	.debugfs_reg_access = &axiadc_reg_access,
++	.update_scan_mode = &axiadc_update_scan_mode,
++};
++
++struct axiadc_spidev {
++	struct device_node *of_nspi;
++	struct device *dev_spi;
++	struct module *owner;
++};
++
++static int axiadc_attach_spi_client(struct device *dev, void *data)
++{
++	struct axiadc_spidev *axiadc_spidev = data;
++	int ret = 0;
++
++	device_lock(dev);
++	if ((axiadc_spidev->of_nspi == dev->of_node) && dev->driver) {
++		axiadc_spidev->dev_spi = dev;
++		axiadc_spidev->owner = dev->driver->owner;
++		ret = 1;
++	}
++	device_unlock(dev);
++
++	return ret;
++}
++
++static const struct axiadc_core_info axi_adc_10_0_a_info = {
++	.version = ADI_AXI_PCORE_VER(10, 0, 'a'),
++};
++
++static const struct axiadc_core_info axi_adc_10_1_b_info = {
++	.version = ADI_AXI_PCORE_VER(10, 1, 'b'),
++};
++
++/* Match table for of_platform binding */
++static const struct of_device_id axiadc_of_match[] = {
++	{ .compatible =	"xlnx,axi-ad9234-1.00.a", .data = &axi_adc_10_0_a_info },
++	{ .compatible =	"xlnx,axi-ad9250-1.00.a", .data = &axi_adc_10_0_a_info },
++	{ .compatible =	"xlnx,axi-ad9434-1.00.a", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-ad9643-6.00.a", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-ad9361-6.00.a", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-ad9680-1.0", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-ad9694-1.0", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-ad9625-1.0", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-ad6676-1.0", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-ad9371-rx-1.0", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-ad9684-1.0", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-adrv9009-rx-1.0", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-ad9208-1.0", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-ad9081-rx-1.0", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-adc-legacy-10.0.a", .data = &axi_adc_10_0_a_info },
++	{ .compatible = "adi,axi-adrv9002-rx-1.0", .data = &axi_adc_10_1_b_info},
++	{ .compatible = "adi,axi-adrv9003-rx-1.0", .data = &axi_adc_10_1_b_info},
++	{ .compatible = "adi,axi-adrv9004-rx-1.0", .data = &axi_adc_10_1_b_info},
++	{ .compatible = "adi,axi-adrv9005-rx-1.0", .data = &axi_adc_10_1_b_info},
++	{ .compatible = "adi,axi-adrv9006-rx-1.0", .data = &axi_adc_10_1_b_info},
++	{ .compatible = "adi,axi-ad9083-rx-1.0", .data = &axi_adc_10_0_a_info },
++	{ /* end of list */ },
++};
++MODULE_DEVICE_TABLE(of, axiadc_of_match);
++
++static int axiadc_append_attrs(struct iio_dev *indio_dev, const struct attribute_group *add_group,
++			       unsigned int skip_cnt)
++{
++	size_t old_cnt = 0, add_cnt = 0, new_cnt;
++	struct attribute **attrs;
++	struct attribute_group *group;
++	struct iio_info	*iio_info = (struct iio_info *) indio_dev->info;
++
++	if (!add_group)
++		return -EINVAL;
++
++	if (indio_dev->info->attrs) {
++		attrs = indio_dev->info->attrs->attrs;
++		while (*attrs++ != NULL)
++			old_cnt++;
++	} else if (!skip_cnt) {
++		iio_info->attrs = add_group;
++
++		return 0;
++	}
++
++	if (add_group->attrs) {
++		attrs = add_group->attrs;
++		while (*attrs++ != NULL)
++			add_cnt++;
++	}
++
++	if (skip_cnt > add_cnt)
++		return -EINVAL;
++
++	add_cnt -= skip_cnt;
++	new_cnt = old_cnt + add_cnt + 1;
++	attrs = devm_kcalloc(indio_dev->dev.parent, new_cnt,
++		sizeof(*attrs), GFP_KERNEL);
++	if (!attrs)
++		return -ENOMEM;
++
++	group = devm_kzalloc(indio_dev->dev.parent,
++		sizeof(*group), GFP_KERNEL);
++	if (!group)
++		return -ENOMEM;
++
++	if (old_cnt)
++		memcpy(attrs, indio_dev->info->attrs->attrs,
++			old_cnt * sizeof(*attrs));
++	memcpy(attrs + old_cnt, add_group->attrs, add_cnt * sizeof(*attrs));
++	attrs[new_cnt - 1] = NULL;
++	group->attrs = attrs;
++
++	iio_info->attrs = group;
++
++	return 0;
++}
++
++static void axiadc_clear_iio(void *data)
++{
++	struct axiadc_converter *conv = data;
++
++	conv->indio_dev = NULL;
++}
++
++static void axiadc_release_converter(void *conv)
++{
++	struct axiadc_spidev *axiadc_spidev = conv;
++
++	put_device(axiadc_spidev->dev_spi);
++	module_put(axiadc_spidev->owner);
++}
++
++/**
++ * axiadc_of_probe - probe method for the AIM device.
++ * @of_dev:	pointer to OF device structure
++ * @match:	pointer to the structure used for matching a device
++ *
++ * This function probes the AIM device in the device tree.
++ * It initializes the driver data structure and the hardware.
++ * It returns 0, if the driver is bound to the AIM device, or a negative
++ * value if there is an error.
++ */
++static int axiadc_probe(struct platform_device *pdev)
++{
++	const struct axiadc_core_info *info;
++	const struct of_device_id *id;
++	struct iio_dev *indio_dev;
++	struct axiadc_state *st;
++	struct axiadc_spidev *axiadc_spidev;
++	struct axiadc_converter *conv;
++	struct device_link *link;
++	struct resource *res;
++	unsigned int config, skip = 1;
++	int ret;
++
++	dev_dbg(&pdev->dev, "Device Tree Probing \'%s\'\n",
++		 pdev->dev.of_node->name);
++
++	id = of_match_node(axiadc_of_match, pdev->dev.of_node);
++	if (!id)
++		return -ENODEV;
++
++	info = id->data;
++
++	axiadc_spidev = devm_kzalloc(&pdev->dev, sizeof(*axiadc_spidev), GFP_KERNEL);
++	if (!axiadc_spidev)
++		return -ENOMEM;
++
++	/* Defer driver probe until matching spi
++	 * converter driver is registered
++	 */
++	axiadc_spidev->of_nspi = of_parse_phandle(pdev->dev.of_node,
++						  "spibus-connected", 0);
++	if (!axiadc_spidev->of_nspi) {
++		dev_err(&pdev->dev, "could not find spi node\n");
++		return -ENODEV;
++	}
++
++	ret = bus_for_each_dev(&spi_bus_type, NULL, axiadc_spidev,
++			       axiadc_attach_spi_client);
++	of_node_put(axiadc_spidev->of_nspi);
++	if (ret == 0)
++		return -EPROBE_DEFER;
++
++	if (!try_module_get(axiadc_spidev->owner))
++		return -ENODEV;
++
++	get_device(axiadc_spidev->dev_spi);
++
++	link = device_link_add(&pdev->dev, axiadc_spidev->dev_spi,
++			       DL_FLAG_AUTOREMOVE_SUPPLIER);
++	if (!link)
++		dev_warn(&pdev->dev, "failed to create device link to %s\n",
++			dev_name(axiadc_spidev->dev_spi));
++
++	ret = devm_add_action_or_reset(&pdev->dev, axiadc_release_converter, axiadc_spidev);
++	if (ret)
++		return ret;
++
++	indio_dev = devm_iio_device_alloc(&pdev->dev, sizeof(*st));
++	if (!indio_dev)
++		return -ENOMEM;
++
++	st = iio_priv(indio_dev);
++
++	st->regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
++	if (IS_ERR(st->regs))
++		return PTR_ERR(st->regs);
++
++	st->regs_size = resource_size(res);
++	st->dev_spi = axiadc_spidev->dev_spi;
++
++	platform_set_drvdata(pdev, indio_dev);
++
++	config = axiadc_read(st, ADI_REG_CONFIG);
++	st->ext_sync_avail = !!(config & ADI_EXT_SYNC);
++	st->dp_disable = false; /* FIXME: resolve later which reg & bit to read for this */
++
++	conv = to_converter(st->dev_spi);
++	if (IS_ERR(conv)) {
++		dev_err(&pdev->dev, "Failed to get converter device: %d\n",
++				(int)PTR_ERR(conv));
++		return PTR_ERR(conv);
++	}
++
++	iio_device_set_drvdata(indio_dev, conv);
++	mutex_init(&conv->lock);
++	conv->indio_dev = indio_dev;
++	ret = devm_add_action_or_reset(&pdev->dev, axiadc_clear_iio, conv);
++	if (ret)
++		return ret;
++
++	if (conv->chip_info->num_shadow_slave_channels) {
++		u32 regs[2];
++		ret = of_property_read_u32_array(pdev->dev.of_node,
++				"slavecore-reg", regs, ARRAY_SIZE(regs));
++		if (!ret) {
++			st->slave_regs = ioremap(regs[0], regs[1]);
++			if (st->slave_regs)
++				st->have_slave_channels = conv->chip_info->
++					num_shadow_slave_channels;
++
++		}
++	}
++
++	st->additional_channel = of_property_read_bool(pdev->dev.of_node,
++		"adi,axi-additional-channel-available");
++
++	/* Reset all HDL Cores */
++	axiadc_write(st, ADI_REG_RSTN, 0);
++	mdelay(10);
++	axiadc_write(st, ADI_REG_RSTN, ADI_MMCM_RSTN);
++	mdelay(10);
++	axiadc_write(st, ADI_REG_RSTN, ADI_RSTN | ADI_MMCM_RSTN);
++
++	st->pcore_version = axiadc_read(st, ADI_AXI_REG_VERSION);
++
++	if (ADI_AXI_PCORE_VER_MAJOR(st->pcore_version) >
++		ADI_AXI_PCORE_VER_MAJOR(info->version)) {
++		dev_err(&pdev->dev, "Major version mismatch between PCORE and driver. Driver expected %d.%.2d.%c, PCORE reported %d.%.2d.%c\n",
++			ADI_AXI_PCORE_VER_MAJOR(info->version),
++			ADI_AXI_PCORE_VER_MINOR(info->version),
++			ADI_AXI_PCORE_VER_PATCH(info->version),
++			ADI_AXI_PCORE_VER_MAJOR(st->pcore_version),
++			ADI_AXI_PCORE_VER_MINOR(st->pcore_version),
++			ADI_AXI_PCORE_VER_PATCH(st->pcore_version));
++		return -ENODEV;
++	}
++
++	indio_dev->dev.parent = &pdev->dev;
++	indio_dev->name = pdev->dev.of_node->name;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->available_scan_masks = conv->chip_info->scan_masks;
++
++	axiadc_channel_setup(indio_dev, conv->chip_info->channel,
++			     st->dp_disable ? 0 : conv->chip_info->num_channels);
++
++	/* only have labels if really supported */
++	axiadc_info.read_label = conv->read_label;
++	st->iio_info = axiadc_info;
++	st->iio_info.attrs = conv->attrs;
++	indio_dev->info = &st->iio_info;
++
++	if (conv->post_setup) {
++		ret = conv->post_setup(indio_dev);
++		if (ret < 0)
++			return ret;
++	}
++
++	if (!st->dp_disable && !axiadc_read(st, ADI_AXI_REG_ID) &&
++		of_find_property(pdev->dev.of_node, "dmas", NULL)) {
++		ret = devm_iio_dmaengine_buffer_setup(&pdev->dev, indio_dev, "rx");
++		if (ret < 0)
++			return ret;
++	}
++
++	if (!st->dp_disable && of_property_read_bool(pdev->dev.of_node,
++		"adi,axi-decimation-core-available")) {
++		st->decimation_factor = 1;
++		st->gpio_decimation = devm_gpiod_get_optional(&pdev->dev,
++							      "decimation",
++							      GPIOD_OUT_LOW);
++		if (IS_ERR(st->gpio_decimation))
++			dev_err(&pdev->dev, "decimation gpio error\n");
++		skip = 0;
++	}
++
++	ret = axiadc_append_attrs(indio_dev,
++		&axiadc_dec_attribute_group, skip);
++	if (ret) {
++		dev_err(&pdev->dev,
++			"Failed to add sysfs attributes (%d)\n", ret);
++		return ret;
++	}
++
++	ret = devm_iio_device_register(&pdev->dev, indio_dev);
++	if (ret)
++		return ret;
++
++	if (iio_get_debugfs_dentry(indio_dev))
++		debugfs_create_file("pseudorandom_err_check", 0644,
++					iio_get_debugfs_dentry(indio_dev),
++					indio_dev, &axiadc_debugfs_pncheck_fops);
++
++	if (conv->post_iio_register) {
++		ret = conv->post_iio_register(indio_dev);
++		if (ret < 0)
++			dev_err(&pdev->dev,
++				"post_iio_register callback failed (%d)", ret);
++	}
++
++	dev_info(&pdev->dev,
++		 "ADI AIM (%d.%.2d.%c) probed ADC %s as %s\n",
++		 ADI_AXI_PCORE_VER_MAJOR(st->pcore_version),
++		 ADI_AXI_PCORE_VER_MINOR(st->pcore_version),
++		 ADI_AXI_PCORE_VER_PATCH(st->pcore_version),
++		 conv->chip_info->name, axiadc_read(st, ADI_AXI_REG_ID) ? "SLAVE" : "MASTER");
++
++	return 0;
++}
++
++static struct platform_driver axiadc_driver = {
++	.driver = {
++		.name = KBUILD_MODNAME,
++		.owner = THIS_MODULE,
++		.of_match_table = axiadc_of_match,
++	},
++	.probe		= axiadc_probe,
++};
++
++module_platform_driver(axiadc_driver);
++
++MODULE_AUTHOR("Michael Hennerich <hennerich@blackfin.uclinux.org>");
++MODULE_DESCRIPTION("Analog Devices ADI-AIM");
++MODULE_LICENSE("GPL v2");
++MODULE_IMPORT_NS("IIO_DMAENGINE_BUFFER");
+diff --git a/drivers/iio/frequency/Kconfig b/drivers/iio/frequency/Kconfig
+index 583cbdf..91952a2 100644
+--- a/drivers/iio/frequency/Kconfig
++++ b/drivers/iio/frequency/Kconfig
+@@ -115,3 +115,8 @@ config ADRF6780
+ 
+ endmenu
+ endmenu
++
++config CF_AXI_DDS
++	bool "ADI CF AXI DDS for ANTSDR"
++	depends on IIO_BUFFER && DMA_ENGINE && SPI && COMMON_CLK && OF
++	select IIO_BUFFER_DMAENGINE
+diff --git a/drivers/iio/frequency/Makefile b/drivers/iio/frequency/Makefile
+index 70d0e0b..0dbbb16 100644
+--- a/drivers/iio/frequency/Makefile
++++ b/drivers/iio/frequency/Makefile
+@@ -13,3 +13,4 @@ obj-$(CONFIG_ADMV1013) += admv1013.o
+ obj-$(CONFIG_ADMV1014) += admv1014.o
+ obj-$(CONFIG_ADMV4420) += admv4420.o
+ obj-$(CONFIG_ADRF6780) += adrf6780.o
++obj-$(CONFIG_CF_AXI_DDS) += cf_axi_dds.o cf_axi_dds_buffer_stream.o
+diff --git a/drivers/iio/frequency/cf_axi_dds.c b/drivers/iio/frequency/cf_axi_dds.c
+new file mode 100644
+index 0000000..ddd07f5
+--- /dev/null
++++ b/drivers/iio/frequency/cf_axi_dds.c
+@@ -0,0 +1,2534 @@
++/*
++ * DDS PCORE/COREFPGA Module
++ *
++ * Copyright 2012-2016 Analog Devices Inc.
++ *
++ * Licensed under the GPL-2.
++ */
++
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/interrupt.h>
++#include <linux/errno.h>
++#include <linux/device.h>
++#include <linux/slab.h>
++#include <linux/init.h>
++#include <linux/list.h>
++#include <linux/io.h>
++#include <linux/sched.h>
++#include <linux/wait.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/dmaengine.h>
++#include <linux/spi/spi.h>
++#include <linux/clk.h>
++#include <linux/debugfs.h>
++#include <linux/uaccess.h>
++#include <linux/gpio/consumer.h>
++
++#include <linux/of_device.h>
++#include <linux/of_dma.h>
++#include <linux/of_platform.h>
++#include <linux/of_address.h>
++#include <linux/platform_device.h>
++
++#include <linux/iio/iio.h>
++#include <linux/iio/adi-calibphase.h>
++#include <linux/jesd204/adi-common.h>
++#include <linux/iio/sysfs.h>
++#include <linux/iio/buffer.h>
++
++
++#include "cf_axi_dds.h"
++
++static const unsigned int interpolation_factors_available[] = {1, 8};
++
++static const char * const dds_extend_names_complex[] = {
++	"TX1_I_F1", "TX1_I_F2", "TX1_Q_F1", "TX1_Q_F2",
++	"TX2_I_F1", "TX2_I_F2", "TX2_Q_F1", "TX2_Q_F2",
++	"TX3_I_F1", "TX3_I_F2", "TX3_Q_F1", "TX3_Q_F2",
++	"TX4_I_F1", "TX4_I_F2", "TX4_Q_F1", "TX4_Q_F2",
++	"TX5_I_F1", "TX5_I_F2", "TX5_Q_F1", "TX5_Q_F2",
++	"TX6_I_F1", "TX6_I_F2", "TX6_Q_F1", "TX6_Q_F2",
++	"TX7_I_F1", "TX7_I_F2", "TX7_Q_F1", "TX7_Q_F2",
++	"TX8_I_F1", "TX8_I_F2", "TX8_Q_F1", "TX8_Q_F2",
++	"TX9_I_F1", "TX9_I_F2", "TX9_Q_F1", "TX9_Q_F2",
++	"TX10_I_F1", "TX10_I_F2", "TX10_Q_F1", "TX10_Q_F2",
++	"TX11_I_F1", "TX11_I_F2", "TX11_Q_F1", "TX11_Q_F2",
++	"TX12_I_F1", "TX12_I_F2", "TX12_Q_F1", "TX12_Q_F2",
++	"TX13_I_F1", "TX13_I_F2", "TX13_Q_F1", "TX13_Q_F2",
++	"TX14_I_F1", "TX14_I_F2", "TX14_Q_F1", "TX14_Q_F2",
++	"TX15_I_F1", "TX15_I_F2", "TX15_Q_F1", "TX15_Q_F2",
++	"TX16_I_F1", "TX16_I_F2", "TX16_Q_F1", "TX16_Q_F2",
++	"TX17_I_F1", "TX17_I_F2", "TX17_Q_F1", "TX17_Q_F2",
++	"TX18_I_F1", "TX18_I_F2", "TX18_Q_F1", "TX18_Q_F2",
++	"TX19_I_F1", "TX19_I_F2", "TX19_Q_F1", "TX19_Q_F2",
++	"TX20_I_F1", "TX20_I_F2", "TX20_Q_F1", "TX20_Q_F2",
++	"TX21_I_F1", "TX21_I_F2", "TX21_Q_F1", "TX21_Q_F2",
++	"TX22_I_F1", "TX22_I_F2", "TX22_Q_F1", "TX22_Q_F2",
++	"TX23_I_F1", "TX23_I_F2", "TX23_Q_F1", "TX23_Q_F2",
++	"TX24_I_F1", "TX24_I_F2", "TX24_Q_F1", "TX24_Q_F2",
++	"TX25_I_F1", "TX25_I_F2", "TX25_Q_F1", "TX25_Q_F2",
++	"TX26_I_F1", "TX26_I_F2", "TX26_Q_F1", "TX26_Q_F2",
++	"TX27_I_F1", "TX27_I_F2", "TX27_Q_F1", "TX27_Q_F2",
++	"TX28_I_F1", "TX28_I_F2", "TX28_Q_F1", "TX28_Q_F2",
++	"TX29_I_F1", "TX29_I_F2", "TX29_Q_F1", "TX29_Q_F2",
++	"TX30_I_F1", "TX30_I_F2", "TX30_Q_F1", "TX30_Q_F2",
++	"TX31_I_F1", "TX31_I_F2", "TX31_Q_F1", "TX31_Q_F2",
++	"TX32_I_F1", "TX32_I_F2", "TX32_Q_F1", "TX32_Q_F2",
++};
++
++static const char * const dds_extend_names[] = {
++	"1A", "1B", "2A", "2B",
++	"3A", "3B", "4A", "4B",
++	"5A", "5B", "6A", "6B",
++	"7A", "7B", "8A", "8B",
++	"9A", "9B", "10A", "10B",
++	"11A", "11B", "12A", "12B",
++	"13A", "13B", "14A", "14B",
++	"15A", "15B", "16A", "16B",
++	"17A", "17B", "18A", "18B",
++	"19A", "19B", "20A", "20B",
++	"21A", "21B", "22A", "22B",
++	"23A", "23B", "24A", "24B",
++	"25A", "25B", "26A", "26B",
++	"27A", "27B", "28A", "28B",
++	"29A", "29B", "30A", "30B",
++	"31A", "31B", "32A", "32B",
++};
++
++struct cf_axi_dds_state {
++	struct device			*dev_spi;
++	struct clk			*clk;
++	struct clock_scale		clkscale;
++	struct cf_axi_dds_chip_info	*chip_info;
++	struct gpio_desc		*plddrbypass_gpio;
++	struct gpio_desc		*interpolation_gpio;
++	/*
++	 * Lock used when in standalone mode.
++	 */
++	struct mutex			lock;
++	bool				standalone;
++	bool				dp_disable;
++	bool				enable;
++	bool				pl_dma_fifo_en;
++	enum fifo_ctrl			dma_fifo_ctrl_bypass;
++	bool				issue_sync_en;
++	bool				ext_sync_avail;
++
++	struct iio_info			iio_info;
++	struct iio_dev			*indio_dev;
++	size_t				regs_size;
++	void __iomem			*regs;
++	void __iomem			*slave_regs;
++	void __iomem			*master_regs;
++	u64				dac_clk;
++	unsigned int			ddr_dds_interp_en;
++	unsigned int			cached_freq[AXIDDS_MAX_NUM_DDS_CHAN];
++	unsigned int			version;
++	unsigned int			have_slave_channels;
++	unsigned int			interpolation_factor;
++	struct notifier_block		clk_nb;
++	struct cf_axi_dds_chip_info	chip_info_generated;
++};
++
++#define cf_axi_dds_lock(st) {							\
++	struct cf_axi_dds_state *__st = st;					\
++										\
++	if (__st->standalone) {							\
++		mutex_lock(&__st->lock);					\
++	} else {								\
++		struct cf_axi_converter *conv = to_converter(__st->dev_spi);	\
++										\
++		mutex_lock(&conv->lock);					\
++	}									\
++}
++
++#define cf_axi_dds_unlock(st) {								\
++	struct cf_axi_dds_state *__st = st;					\
++										\
++	if (__st->standalone) {							\
++		mutex_unlock(&__st->lock);					\
++	} else {								\
++		struct cf_axi_converter *conv = to_converter(__st->dev_spi);	\
++										\
++		mutex_unlock(&conv->lock);					\
++	}									\
++}
++
++bool cf_axi_dds_dma_fifo_en(struct cf_axi_dds_state *st)
++{
++	return st->pl_dma_fifo_en;
++}
++EXPORT_SYMBOL(cf_axi_dds_dma_fifo_en);
++
++void dds_write(struct cf_axi_dds_state *st,
++	       unsigned int reg, unsigned int val)
++{
++	iowrite32(val, st->regs + reg);
++}
++EXPORT_SYMBOL(dds_write);
++
++int dds_read(struct cf_axi_dds_state *st, unsigned int reg)
++{
++	return ioread32(st->regs + reg);
++}
++EXPORT_SYMBOL(dds_read);
++
++void dds_slave_write(struct cf_axi_dds_state *st,
++		     unsigned int reg, unsigned int val)
++{
++	iowrite32(val, st->slave_regs + reg);
++}
++EXPORT_SYMBOL(dds_slave_write);
++
++unsigned int dds_slave_read(struct cf_axi_dds_state *st, unsigned int reg)
++{
++	return ioread32(st->slave_regs + reg);
++}
++EXPORT_SYMBOL(dds_slave_read);
++
++void dds_master_write(struct cf_axi_dds_state *st,
++		      unsigned int reg, unsigned int val)
++{
++	if (st->master_regs)
++		iowrite32(val, st->master_regs + reg);
++}
++EXPORT_SYMBOL(dds_master_write);
++
++static int cf_axi_dds_to_signed_mag_fmt(int val, int val2, unsigned int *res)
++{
++	unsigned int i;
++	u64 val64;
++
++	/*  format is 1.1.14 (sign, integer and fractional bits) */
++	switch (val) {
++	case 1:
++		i = 0x4000;
++		break;
++	case -1:
++		i = 0xC000;
++		break;
++	case 0:
++		i = 0;
++		if (val2 < 0) {
++			i = 0x8000;
++			val2 *= -1;
++		}
++		break;
++	default:
++		pr_err("%s: Invalid Value\n", __func__);
++		return -EINVAL;
++	}
++
++	val64 = (unsigned long long)val2 * 0x4000UL + (1000000UL / 2);
++		do_div(val64, 1000000UL);
++
++	*res = i | val64;
++
++	return 0;
++}
++
++static int cf_axi_dds_signed_mag_fmt_to_iio(unsigned int val, int *r_val,
++	int *r_val2)
++{
++	u64 val64;
++	int sign;
++
++	if (val & 0x8000)
++		sign = -1;
++	else
++		sign = 1;
++
++	if (val & 0x4000)
++		*r_val = 1 * sign;
++	else
++		*r_val = 0;
++
++	val &= ~0xC000;
++
++	val64 = val * 1000000ULL + (0x4000 / 2);
++	do_div(val64, 0x4000);
++
++	if (*r_val == 0)
++		*r_val2 = val64 * sign;
++	else
++		*r_val2 = val64;
++
++	return IIO_VAL_INT_PLUS_MICRO;
++}
++
++int cf_axi_dds_pl_ddr_fifo_ctrl(struct cf_axi_dds_state *st, bool enable)
++{
++	enum fifo_ctrl mode;
++	int ret;
++
++	mode = (enable ? FIFO_ENABLE : FIFO_DISABLE);
++
++	if (!st->plddrbypass_gpio)
++		return -ENODEV;
++
++	if (st->dma_fifo_ctrl_bypass == mode)
++		return 0;
++
++	ret = gpiod_direction_output(st->plddrbypass_gpio, !enable);
++	if (ret == 0)
++		st->dma_fifo_ctrl_bypass = mode;
++
++	return ret;
++}
++
++static int cf_axi_get_parent_sampling_frequency(struct cf_axi_dds_state *st,
++						u64 *freq)
++{
++	struct cf_axi_converter *conv;
++
++	if (st->standalone) {
++		*freq = st->dac_clk = clk_get_rate_scaled(st->clk, &st->clkscale);
++	} else {
++		conv = to_converter(st->dev_spi);
++		if (!conv->get_data_clk)
++			return -ENODEV;
++
++		*freq = st->dac_clk = conv->get_data_clk(conv);
++	}
++
++	return 0;
++}
++
++static void __cf_axi_dds_datasel(struct cf_axi_dds_state *st,
++	int channel, enum dds_data_select sel)
++{
++	unsigned int val;
++
++	if ((unsigned int)channel > (st->have_slave_channels - 1)) {
++		val = dds_slave_read(st,
++			ADI_REG_CHAN_CNTRL_7(channel -
++			st->have_slave_channels));
++
++		val &= ~ADI_DAC_DDS_SEL(~0);
++		val |= ADI_DAC_DDS_SEL(sel);
++
++		dds_slave_write(st,
++			ADI_REG_CHAN_CNTRL_7(channel -
++			st->have_slave_channels), val);
++	} else {
++		val = dds_read(st, ADI_REG_CHAN_CNTRL_7(channel));
++
++		val &= ~ADI_DAC_DDS_SEL(~0);
++		val |= ADI_DAC_DDS_SEL(sel);
++
++		dds_write(st, ADI_REG_CHAN_CNTRL_7(channel), val);
++	}
++}
++
++int cf_axi_dds_datasel(struct cf_axi_dds_state *st,
++			       int channel, enum dds_data_select sel)
++{
++	unsigned int i;
++
++	if (channel < 0) /* ALL */
++		for (i = 0; i < st->chip_info->num_buf_channels; i++)
++			__cf_axi_dds_datasel(st, i, sel);
++	else
++		__cf_axi_dds_datasel(st, channel, sel);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(cf_axi_dds_datasel);
++
++static enum dds_data_select cf_axi_dds_get_datasel(struct cf_axi_dds_state *st,
++			       int channel)
++{
++	if (channel < 0)
++		channel = 0;
++
++	if ((unsigned int)channel > (st->have_slave_channels - 1))
++		return ADI_TO_DAC_DDS_SEL(dds_slave_read(st,
++			ADI_REG_CHAN_CNTRL_7(channel -
++			st->have_slave_channels)));
++
++	return ADI_TO_DAC_DDS_SEL(dds_read(st, ADI_REG_CHAN_CNTRL_7(channel)));
++}
++
++static int cf_axi_dds_sync_frame(struct iio_dev *indio_dev)
++{
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	struct cf_axi_converter *conv;
++	int stat;
++	static int retry;
++
++	msleep(10); /* Wait until clocks are stable */
++
++	dds_write(st, ADI_REG_FRAME, 0);
++	dds_write(st, ADI_REG_FRAME, ADI_FRAME);
++
++	if (st->standalone)
++		return 0;
++
++	conv = to_converter(st->dev_spi);
++	if (conv->get_fifo_status) {
++		/* Check FIFO status */
++		stat = conv->get_fifo_status(conv);
++		if (stat) {
++			if (retry++ > 10) {
++				dev_warn(indio_dev->dev.parent,
++					 "FRAME/FIFO Reset Retry cnt\n");
++				return -EIO;
++			}
++			cf_axi_dds_sync_frame(indio_dev);
++		}
++	}
++
++	return 0;
++}
++
++void cf_axi_dds_start_sync(struct cf_axi_dds_state *st, int sync_dma)
++{
++	if (sync_dma && !st->issue_sync_en)
++		return;
++
++	dds_write(st, ADI_REG_CNTRL_1, ADI_SYNC);
++	dds_master_write(st, ADI_REG_CNTRL_1, ADI_SYNC);
++}
++EXPORT_SYMBOL_GPL(cf_axi_dds_start_sync);
++
++static int cf_axi_dds_rate_change(struct notifier_block *nb,
++	unsigned long flags, void *data)
++{
++	struct clk_notifier_data *cnd = data;
++	struct cf_axi_dds_state *st =
++		container_of(nb, struct cf_axi_dds_state, clk_nb);
++	unsigned int reg, i;
++	unsigned long long val64;
++
++	st->dac_clk = cnd->new_rate;
++
++	if (flags == POST_RATE_CHANGE) {
++		st->dac_clk = cnd->new_rate;
++
++		for (i = 0; i < st->chip_info->num_dds_channels; i++) {
++			reg = dds_read(st, ADI_REG_CHAN_CNTRL_2_IIOCHAN(i));
++			reg &= ~ADI_DDS_INCR(~0);
++			val64 = (u64) st->cached_freq[i] * 0xFFFFULL;
++			val64 = div64_u64(val64, st->dac_clk);
++			reg |= ADI_DDS_INCR(val64) | 1;
++			dds_write(st, ADI_REG_CHAN_CNTRL_2_IIOCHAN(i), reg);
++		}
++		cf_axi_dds_start_sync(st, 0);
++		cf_axi_dds_sync_frame(st->indio_dev);
++	}
++
++	return NOTIFY_OK;
++}
++
++static void cf_axi_dds_set_sed_pattern(struct iio_dev *indio_dev,
++				       unsigned int chan, unsigned int pat1,
++				       unsigned int pat2)
++{
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	unsigned int ctrl;
++
++	dds_write(st, ADI_REG_CHAN_CNTRL_5(chan),
++		ADI_TO_DDS_PATT_1(pat1) | ADI_DDS_PATT_2(pat2));
++
++	cf_axi_dds_datasel(st, -1, DATA_SEL_SED);
++
++	ctrl = dds_read(st, ADI_REG_CNTRL_2);
++	dds_write(st, ADI_REG_CNTRL_2, ctrl | ADI_DATA_FORMAT);
++
++	cf_axi_dds_start_sync(st, 0);
++}
++
++static int cf_axi_dds_default_setup(struct cf_axi_dds_state *st, u32 chan,
++				    u32 phase, u32 freq, u32 scale)
++{
++
++	unsigned long long val64;
++	u32 val;
++
++	st->cached_freq[chan] = freq;
++
++	val64 = (u64) freq * 0xFFFFULL;
++	val64 = div64_u64(val64, st->dac_clk);
++	val = ADI_DDS_INCR(val64) | 1;
++
++	val64 = (u64) phase * 0x10000ULL + (360000 / 2);
++	do_div(val64, 360000);
++	val |= ADI_DDS_INIT(val64);
++
++	dds_write(st, ADI_REG_CHAN_CNTRL_1_IIOCHAN(chan), ADI_DDS_SCALE(scale));
++	dds_write(st, ADI_REG_CHAN_CNTRL_2_IIOCHAN(chan), val);
++
++	return 0;
++}
++
++static int cf_axi_interpolation_set(struct cf_axi_dds_state *st,
++				    unsigned int interpolation_factor)
++{
++	u32 reg;
++	int ret = 0;
++
++	switch (interpolation_factor) {
++	case 1:
++	case 8:
++		reg = dds_read(st, ADI_REG_DAC_GP_CONTROL);
++
++		if (st->interpolation_factor == 8)
++			reg |= BIT(0);
++		else
++			reg &= ~BIT(0);
++
++		if (st->interpolation_gpio)
++			gpiod_set_value(st->interpolation_gpio,
++					reg & BIT(0));
++		else
++			dds_write(st, ADI_REG_DAC_GP_CONTROL, reg);
++		break;
++	default:
++		ret = -EINVAL;
++	}
++
++	return ret;
++}
++
++static ssize_t cf_axi_interpolation_store(struct cf_axi_dds_state *st,
++					  unsigned long frequency)
++{
++	unsigned long val;
++	u64 parent;
++	int i, ret;
++
++	if (!frequency)
++		return -EINVAL;
++
++	ret = cf_axi_get_parent_sampling_frequency(st, &parent);
++	if (ret < 0)
++		return ret;
++
++	val = DIV_ROUND_CLOSEST_ULL(parent, frequency);
++
++	for (i = 0; i < ARRAY_SIZE(interpolation_factors_available); i++) {
++		if (val == interpolation_factors_available[i]) {
++			st->interpolation_factor = val;
++			return cf_axi_interpolation_set(st, val);
++		}
++	}
++
++	return -EINVAL;
++}
++
++static ssize_t cf_axi_sampling_frequency_available(struct device *dev,
++						   struct device_attribute *attr,
++						   char *buf)
++{
++	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	u64 freq;
++	int i, ret;
++
++	if (!st->interpolation_factor)
++		return -ENODEV;
++
++	cf_axi_dds_lock(st);
++	ret = cf_axi_get_parent_sampling_frequency(st, &freq);
++	if (ret < 0) {
++		cf_axi_dds_unlock(st);
++		return ret;
++	}
++
++	for (i = 0, ret = 0; i < ARRAY_SIZE(interpolation_factors_available); i++)
++		ret += snprintf(buf + ret, PAGE_SIZE - ret, "%lld ",
++				div_u64(freq, interpolation_factors_available[i]));
++
++	ret += snprintf(&buf[ret], PAGE_SIZE - ret, "\n");
++
++	cf_axi_dds_unlock(st);
++
++	return ret;
++}
++
++
++static const char * const axidds_sync_ctrls[] = {
++	"arm", "disarm", "trigger_manual",
++};
++
++static ssize_t axidds_sync_start_store(struct device *dev,
++				 struct device_attribute *attr,
++				 const char *buf, size_t len)
++{
++	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	int ret;
++
++	ret = sysfs_match_string(axidds_sync_ctrls, buf);
++	if (ret < 0)
++		return ret;
++
++	cf_axi_dds_lock(st);
++	if (st->ext_sync_avail) {
++		switch (ret) {
++		case 0:
++			dds_write(st, ADI_REG_CNTRL_1, ADI_EXT_SYNC_ARM);
++			break;
++		case 1:
++			dds_write(st, ADI_REG_CNTRL_1, ADI_EXT_SYNC_DISARM);
++			break;
++		case 2:
++			dds_write(st, ADI_REG_CNTRL_1, ADI_MANUAL_SYNC_REQUEST);
++			break;
++		default:
++			ret = -EINVAL;
++		}
++	} else if (ret == 0) {
++		cf_axi_dds_start_sync(st, 0);
++	}
++	cf_axi_dds_unlock(st);
++
++	return ret < 0 ? ret : len;
++}
++
++static ssize_t axidds_sync_start_show(struct device *dev,
++				      struct device_attribute *attr,
++				      char *buf)
++{
++	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
++	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	u32 reg;
++
++	switch ((u32)this_attr->address) {
++	case 0:
++		reg = dds_read(st, ADI_REG_SYNC_STATUS);
++
++		return sprintf(buf, "%s\n", reg & ADI_ADC_SYNC_STATUS ?
++			axidds_sync_ctrls[0] : axidds_sync_ctrls[1]);
++	case 1:
++		if (st->ext_sync_avail)
++			return sprintf(buf, "arm disarm trigger_manual\n");
++		else
++			return sprintf(buf, "arm\n");
++	default:
++		return -EINVAL;
++	}
++
++	return -EINVAL;
++}
++
++static IIO_DEVICE_ATTR(sync_start_enable, 0644,
++		       axidds_sync_start_show,
++		       axidds_sync_start_store,
++		       0);
++
++static IIO_DEVICE_ATTR(sync_start_enable_available, 0444,
++		       axidds_sync_start_show,
++		       NULL,
++		       1);
++
++static IIO_DEVICE_ATTR(out_voltage_sampling_frequency_available, 0444,
++		       cf_axi_sampling_frequency_available,
++		       NULL,
++		       0);
++
++static struct attribute *cf_axi_attributes[] = {
++	&iio_dev_attr_sync_start_enable.dev_attr.attr,
++	&iio_dev_attr_sync_start_enable_available.dev_attr.attr,
++	&iio_dev_attr_out_voltage_sampling_frequency_available.dev_attr.attr,
++	NULL,
++};
++
++static const struct attribute_group cf_axi_int_attribute_group = {
++	.attrs = cf_axi_attributes,
++};
++
++static int cf_axi_dds_reg_index(struct iio_chan_spec const *chan)
++{
++	if (chan->modified)
++		switch (chan->channel2) {
++		case IIO_MOD_I:
++			return chan->channel * 2;
++		case IIO_MOD_Q:
++			return chan->channel * 2 + 1;
++		default:
++			return chan->channel;
++		}
++
++	return chan->channel;
++}
++
++static int cf_axi_dds_read_raw(struct iio_dev *indio_dev,
++			   struct iio_chan_spec const *chan,
++			   int *val,
++			   int *val2,
++			   long m)
++{
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	struct cf_axi_converter *conv;
++	unsigned long long val64, freq;
++	unsigned int reg, channel, phase = 0;
++	int ret;
++
++	cf_axi_dds_lock(st);
++
++	switch (m) {
++	case 0:
++		if (!chan->output) {
++			ret = -EINVAL;
++			break;
++		}
++		*val = st->enable;
++
++		cf_axi_dds_unlock(st);
++		return IIO_VAL_INT;
++	case IIO_CHAN_INFO_SCALE:
++		if (chan->type == IIO_VOLTAGE) {
++			if (!st->standalone) {
++				conv = to_converter(st->dev_spi);
++				if (!conv->read_raw) {
++					ret = -ENODEV;
++				} else {
++					ret = conv->read_raw(indio_dev, chan,
++							     val, val2, m);
++				}
++				cf_axi_dds_unlock(st);
++				return ret;
++			}
++		}
++
++		reg = ADI_TO_DDS_SCALE(dds_read(st,
++			ADI_REG_CHAN_CNTRL_1_IIOCHAN(chan->channel)));
++		cf_axi_dds_signed_mag_fmt_to_iio(reg, val, val2);
++		cf_axi_dds_unlock(st);
++		return IIO_VAL_INT_PLUS_MICRO;
++	case IIO_CHAN_INFO_FREQUENCY:
++		reg = dds_read(st, ADI_REG_CHAN_CNTRL_2_IIOCHAN(chan->channel));
++		val64 = (u64)ADI_TO_DDS_INCR(reg) * (u64)st->dac_clk;
++		do_div(val64, 0xFFFF);
++		*val = val64;
++		cf_axi_dds_unlock(st);
++		return IIO_VAL_INT;
++	case IIO_CHAN_INFO_PHASE:
++		reg = dds_read(st, ADI_REG_CHAN_CNTRL_2_IIOCHAN(chan->channel));
++		val64 = (u64)ADI_TO_DDS_INIT(reg) * 360000ULL + (0x10000 / 2);
++		do_div(val64, 0x10000);
++		*val = val64;
++		cf_axi_dds_unlock(st);
++		return IIO_VAL_INT;
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		ret = cf_axi_get_parent_sampling_frequency(st, &freq);
++		if (ret < 0)
++			break;
++
++		if (chan->type == IIO_VOLTAGE && st->interpolation_factor)
++			do_div(freq, st->interpolation_factor);
++
++		*val = lower_32_bits(freq);
++		*val2 = upper_32_bits(freq);
++
++		cf_axi_dds_unlock(st);
++		return IIO_VAL_INT_64;
++	case ADI_CALIBPHASE:
++		phase = 1;
++		fallthrough;
++	case IIO_CHAN_INFO_CALIBSCALE:
++		channel = cf_axi_dds_reg_index(chan);
++
++		reg = dds_read(st, ADI_REG_CHAN_CNTRL_8(channel));
++		/*  format is 1.1.14 (sign, integer and fractional bits) */
++
++		if (!((phase + channel) % 2))
++			reg = ADI_TO_IQCOR_COEFF_1(reg);
++		else
++			reg = ADI_TO_IQCOR_COEFF_2(reg);
++
++		cf_axi_dds_unlock(st);
++		return cf_axi_dds_signed_mag_fmt_to_iio(reg, val, val2);
++	default:
++		if (!st->standalone) {
++			conv = to_converter(st->dev_spi);
++			if (!conv->read_raw) {
++				ret = -ENODEV;
++			} else {
++				ret = conv->read_raw(indio_dev, chan,
++						     val, val2, m);
++			}
++		} else {
++			ret = -EINVAL;
++		}
++	}
++
++	cf_axi_dds_unlock(st);
++
++	return ret;
++}
++
++static int cf_axi_dds_write_raw(struct iio_dev *indio_dev,
++			       struct iio_chan_spec const *chan,
++			       int val,
++			       int val2,
++			       long mask)
++{
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	struct cf_axi_converter *conv;
++	unsigned long long val64;
++	unsigned int reg, i, channel, phase = 0;
++	int ret = 0;
++
++	if (st->dev_spi)
++		conv = to_converter(st->dev_spi);
++	else
++		conv = ERR_PTR(-ENODEV);
++
++	cf_axi_dds_lock(st);
++
++	switch (mask) {
++	case IIO_CHAN_INFO_RAW:
++		if (!chan->output) {
++			ret = -EINVAL;
++			break;
++		}
++
++		st->enable = !!val;
++		cf_axi_dds_start_sync(st, 0);
++		cf_axi_dds_datasel(st, -1,
++			st->enable ? DATA_SEL_DDS : DATA_SEL_ZERO);
++
++		break;
++	case IIO_CHAN_INFO_SCALE:
++		if (chan->type == IIO_VOLTAGE) {
++			if (!st->standalone) {
++				if (IS_ERR(conv)) {
++					ret = PTR_ERR(conv);
++				} else if (!conv->write_raw) {
++					ret = -ENODEV;
++				} else {
++					ret = conv->write_raw(indio_dev,
++						chan, val, val2, mask);
++				}
++				cf_axi_dds_unlock(st);
++				return ret;
++			}
++		}
++
++		/*  format is 1.1.14 (sign, integer and fractional bits) */
++		switch (val) {
++		case 1:
++			i = 0x4000;
++			break;
++		case -1:
++			i = 0xC000;
++			break;
++		case 0:
++			i = 0;
++			if (val2 < 0) {
++				i = 0x8000;
++				val2 *= -1;
++			}
++			break;
++		default:
++			ret = -EINVAL;
++			goto err_unlock;
++		}
++
++		val64 = (unsigned long long)val2 * 0x4000UL + (1000000UL / 2);
++		do_div(val64, 1000000UL);
++		i |= val64;
++		dds_write(st, ADI_REG_CHAN_CNTRL_1_IIOCHAN(chan->channel),
++			  ADI_DDS_SCALE(i));
++		cf_axi_dds_start_sync(st, 0);
++		break;
++	case IIO_CHAN_INFO_FREQUENCY:
++		if (!chan->output) {
++			st->dac_clk = val;
++			break;
++		}
++		if (val > (st->dac_clk / 2)) {
++			ret = -EINVAL;
++			break;
++		}
++
++		reg = dds_read(st, ADI_REG_CHAN_CNTRL_2_IIOCHAN(chan->channel));
++		reg &= ~ADI_DDS_INCR(~0);
++		val64 = (u64) val * 0xFFFFULL;
++		val64 = div64_u64(val64, st->dac_clk);
++		reg |= ADI_DDS_INCR(val64) | 1;
++		dds_write(st, ADI_REG_CHAN_CNTRL_2_IIOCHAN(chan->channel), reg);
++
++		val64 = (u64)ADI_TO_DDS_INCR(reg) * (u64)st->dac_clk;
++		do_div(val64, 0xFFFF);
++		st->cached_freq[chan->channel] = val64;
++
++		cf_axi_dds_start_sync(st, 0);
++		break;
++	case IIO_CHAN_INFO_PHASE:
++		if (val < 0 || val > 360000) {
++			ret = -EINVAL;
++			break;
++		}
++
++		if (val == 360000)
++			val = 0;
++
++		reg = dds_read(st, ADI_REG_CHAN_CNTRL_2_IIOCHAN(chan->channel));
++		reg &= ~ADI_DDS_INIT(~0);
++		val64 = (u64) val * 0x10000ULL + (360000 / 2);
++		do_div(val64, 360000);
++		reg |= ADI_DDS_INIT(val64);
++		dds_write(st, ADI_REG_CHAN_CNTRL_2_IIOCHAN(chan->channel), reg);
++		cf_axi_dds_start_sync(st, 0);
++		break;
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		if (chan->type == IIO_VOLTAGE && st->interpolation_factor) {
++			ret = cf_axi_interpolation_store(st, val);
++			if (!ret)
++				break;
++
++		}
++
++		if (IS_ERR(conv)) {
++			ret = -EINVAL;
++			break;
++		}
++		if (!conv->write_raw) {
++			ret = -ENODEV;
++			break;
++		}
++
++		reg = dds_read(st, ADI_REG_CNTRL_2);
++		i = cf_axi_dds_get_datasel(st, -1);
++		conv->write_raw(indio_dev, chan, val, val2, mask);
++		dds_write(st, ADI_REG_CNTRL_2, reg);
++		cf_axi_dds_datasel(st, -1, i);
++		st->dac_clk = conv->get_data_clk(conv);
++		cf_axi_dds_start_sync(st, 0);
++		ret = cf_axi_dds_sync_frame(indio_dev);
++		break;
++	case ADI_CALIBPHASE:
++		phase = 1;
++		fallthrough;
++	case IIO_CHAN_INFO_CALIBSCALE:
++		channel = cf_axi_dds_reg_index(chan);
++
++		ret = cf_axi_dds_to_signed_mag_fmt(val, val2, &i);
++		if (ret < 0)
++			break;
++
++		reg = dds_read(st, ADI_REG_CHAN_CNTRL_8(channel));
++
++		if (!((channel + phase) % 2)) {
++			reg &= ~ADI_IQCOR_COEFF_1(~0);
++			reg |= ADI_IQCOR_COEFF_1(i);
++		} else {
++			reg &= ~ADI_IQCOR_COEFF_2(~0);
++			reg |= ADI_IQCOR_COEFF_2(i);
++		}
++
++		dds_write(st, ADI_REG_CHAN_CNTRL_8(channel), reg);
++		dds_write(st, ADI_REG_CHAN_CNTRL_6(channel),
++			  ADI_IQCOR_ENB);
++		break;
++	default:
++		if (IS_ERR(conv))
++			ret = PTR_ERR(conv);
++		else if (!conv->write_raw)
++			ret = -ENODEV;
++		else
++			ret = conv->write_raw(indio_dev, chan, val, val2, mask);
++	}
++
++err_unlock:
++	cf_axi_dds_unlock(st);
++
++	return ret;
++}
++
++static int cf_axi_dds_reg_access(struct iio_dev *indio_dev,
++				 unsigned int reg, unsigned int writeval,
++				 unsigned int *readval)
++{
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	struct cf_axi_converter *conv = ERR_PTR(-ENODEV);
++	int ret;
++
++	if ((reg & ~DEBUGFS_DRA_PCORE_REG_MAGIC) > 0xFFFF)
++		return -EINVAL;
++
++	/* Check that the register is in range and aligned */
++	if (((reg & DEBUGFS_DRA_PCORE_REG_MAGIC) || st->standalone) &&
++	    ((reg & 0xffff) >= st->regs_size || (reg & 0x3)))
++		return -EINVAL;
++
++	if (st->dev_spi)
++		conv = to_converter(st->dev_spi);
++
++	cf_axi_dds_lock(st);
++	if (readval == NULL) {
++		if ((reg & DEBUGFS_DRA_PCORE_REG_MAGIC) ||
++			st->standalone) {
++			dds_write(st, reg & 0xFFFF, writeval);
++			ret = 0;
++		} else {
++			if (IS_ERR(conv))
++				ret  = PTR_ERR(conv);
++			else if (!conv->write)
++				ret = -ENODEV;
++			else
++				ret = conv->write(conv->spi,
++						  reg, writeval & 0xFF);
++		}
++	} else {
++		if ((reg & DEBUGFS_DRA_PCORE_REG_MAGIC) ||
++			st->standalone) {
++			ret = dds_read(st, reg & 0xFFFF);
++		} else {
++			if (IS_ERR(conv))
++				ret  = PTR_ERR(conv);
++			else if (!conv->read)
++				ret = -ENODEV;
++			else
++				ret = conv->read(conv->spi, reg);
++			if (ret < 0)
++				goto out_unlock;
++		}
++		*readval = ret;
++		ret = 0;
++
++	}
++
++out_unlock:
++	cf_axi_dds_unlock(st);
++
++	return ret;
++}
++
++static int cf_axi_dds_update_scan_mode(struct iio_dev *indio_dev,
++	const unsigned long *scan_mask)
++{
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	unsigned int i, sel;
++
++	for (i = 0; i < iio_get_masklength(indio_dev); i++) {
++
++		if (test_bit(i, scan_mask))
++			sel = DATA_SEL_DMA;
++		else
++			sel = DATA_SEL_DDS;
++
++		cf_axi_dds_datasel(st, i, sel);
++	}
++
++	return 0;
++}
++
++static const char * const cf_axi_dds_scale[] = {
++	"1.000000", "0.500000", "0.250000", "0.125000",
++	"0.062500", "0.031250", "0.015625", "0.007812",
++	"0.003906", "0.001953", "0.000976", "0.000488",
++	"0.000244", "0.000122", "0.000061", "0.000030"
++};
++
++static const struct iio_enum cf_axi_dds_scale_available = {
++	.items = cf_axi_dds_scale,
++	.num_items = ARRAY_SIZE(cf_axi_dds_scale),
++};
++
++static const struct iio_chan_spec_ext_info cf_axi_dds_ext_info[] = {
++	IIO_ENUM_AVAILABLE("scale", IIO_SHARED_BY_TYPE, &cf_axi_dds_scale_available),
++	{ },
++};
++
++static void cf_axi_dds_update_chan_spec(struct cf_axi_dds_state *st,
++			struct iio_chan_spec *channels, unsigned int num)
++{
++	unsigned int i;
++
++	for (i = 0; i < num; i++) {
++		if (channels[i].type == IIO_ALTVOLTAGE)
++			channels[i].ext_info = NULL;
++	}
++}
++
++
++#define CF_AXI_DDS_CHAN(_chan, _address, _extend_name) { \
++	.type = IIO_ALTVOLTAGE,	\
++	.indexed = 1, \
++	.channel = _chan, \
++	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) | \
++		BIT(IIO_CHAN_INFO_SCALE) | \
++		BIT(IIO_CHAN_INFO_PHASE) | \
++		BIT(IIO_CHAN_INFO_FREQUENCY), \
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SAMP_FREQ), \
++	.address = _address, \
++	.output = 1, \
++	.extend_name = _extend_name, \
++	.ext_info = cf_axi_dds_ext_info, \
++	.scan_index = -1, \
++}
++
++static const struct iio_chan_spec_ext_info dds_iq_ext_info[] = {
++	ADI_CALIBPHASE_EXT_INFO,
++	{},
++};
++
++#define CF_AXI_DDS_CHAN_BUF(_chan) { \
++	.type = IIO_VOLTAGE, \
++	.indexed = 1, \
++	.channel = _chan, \
++	.info_mask_separate = BIT(IIO_CHAN_INFO_CALIBSCALE), \
++	.ext_info = dds_iq_ext_info, \
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SAMP_FREQ), \
++	.output = 1, \
++	.scan_index = _chan, \
++	.scan_type = { \
++		.sign = 's', \
++		.storagebits = 16, \
++		.realbits = 16, \
++		.shift = 0, \
++	} \
++}
++
++#define CF_AXI_DDS_CHAN_BUF_MOD(_chan, _mod, _si) { \
++	.type = IIO_VOLTAGE, \
++	.indexed = 1, \
++	.modified = 1, \
++	.channel = _chan, \
++	.channel2 = _mod, \
++	.info_mask_separate = BIT(IIO_CHAN_INFO_SCALE), \
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SAMP_FREQ), \
++	.output = 1, \
++	.scan_index = _si, \
++	.scan_type = { \
++		.sign = 's', \
++		.storagebits = 16, \
++		.realbits = 16, \
++		.shift = 0, \
++	} \
++}
++
++#define CF_AXI_DDS_CHAN_BUF_NO_CALIB(_chan) { \
++	.type = IIO_VOLTAGE, \
++	.indexed = 1, \
++	.channel = _chan, \
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SAMP_FREQ), \
++	.output = 1, \
++	.scan_index = _chan, \
++	.scan_type = { \
++		.sign = 's', \
++		.storagebits = 16, \
++		.realbits = 16, \
++		.shift = 0, \
++	} \
++}
++
++#define CF_AXI_DDS_CHAN_BUF_VIRT(_chan) { \
++	.type = IIO_VOLTAGE, \
++	.indexed = 1, \
++	.channel = _chan, \
++	.output = 1, \
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SAMP_FREQ), \
++	.scan_index = _chan, \
++	.scan_type = { \
++		.sign = 's', \
++		.storagebits = 16, \
++		.realbits = 16, \
++		.shift = 0, \
++	} \
++}
++
++static const unsigned long ad9361_2x2_available_scan_masks[] = {
++	0x01, 0x02, 0x04, 0x08, 0x03, 0x0C, /* 1 & 2 chan */
++	0x10, 0x20, 0x40, 0x80, 0x30, 0xC0, /* 1 & 2 chan */
++	0x33, 0xCC, 0xC3, 0x3C, 0x0F, 0xF0, /* 4 chan */
++	0xFF,				   /* 8 chan */
++	0x00,
++};
++
++static const unsigned long ad9009_4x2_available_scan_masks[] = {
++	0x0001, 0x0002, 0x0004, 0x0008, 0x0003, 0x000C, /* 1 & 2 chan */
++	0x0010, 0x0020, 0x0040, 0x0080, 0x0030, 0x00C0, /* 1 & 2 chan */
++	0x0100, 0x0200, 0x0400, 0x0800, 0x0300, 0x0C00, /* 1 & 2 chan */
++	0x1000, 0x2000, 0x4000, 0x8000, 0x3000, 0xC000, /* 1 & 2 chan */
++	0x0033, 0x00CC, 0x00C3, 0x003C, 0x000F, 0x00F0, /* 4 chan */
++	0x3300, 0xCC00, 0xC300, 0x3C00, 0x0F00, 0xF000, /* 4 chan */
++	0x0330, 0x0CC0, 0x0C30, 0x03C0, 0x00F0, 0x0F00, /* 4 chan */
++	0x3300, 0xCC00, 0xC300, 0x3C00, 0x0F00, 0xF000, /* 4 chan */
++	0x00FF, 0xFF00, 0x0FF0,	0x3333, 0xCCCC, 0xF0F0, /* 8 chan */
++	0x0F0F,						/* 8 chan */
++	0xFFFF,						/* 16 chan */
++	0x00,
++};
++
++static const unsigned long ad9361_available_scan_masks[] = {
++	0x01, 0x02, 0x04, 0x08, 0x03, 0x0C, 0x0F,
++	0x00,
++};
++
++static const unsigned long adrv9002_rx2tx2_available_scan_masks[] = {
++	0x01, 0x02, 0x04, 0x08, 0x03, 0x0C, 0x0F,
++	0x00,
++};
++
++static const unsigned long adrv9002_available_scan_masks[] = {
++	0x01, 0x02, 0x03, 0x00
++};
++
++static struct cf_axi_dds_chip_info cf_axi_dds_chip_info_tbl[] = {
++	[ID_AD9122] = {
++		.name = "AD9122",
++		.channel = {
++			{
++				.type = IIO_TEMP,
++				.indexed = 1,
++				.channel = 0,
++				.scan_index = -1,
++				.info_mask_separate =
++					BIT(IIO_CHAN_INFO_PROCESSED) |
++					BIT(IIO_CHAN_INFO_CALIBBIAS),
++			},
++			CF_AXI_DDS_CHAN_BUF_NO_CALIB(0),
++			CF_AXI_DDS_CHAN_BUF_NO_CALIB(1),
++			CF_AXI_DDS_CHAN(0, 0, "1A"),
++			CF_AXI_DDS_CHAN(1, 0, "1B"),
++			CF_AXI_DDS_CHAN(2, 0, "2A"),
++			CF_AXI_DDS_CHAN(3, 0, "2B"),
++		},
++		.num_channels = 7,
++		.num_dp_disable_channels = 3,
++		.num_dds_channels = 4,
++		.num_buf_channels = 2,
++	},
++	[ID_AD9739A] = {
++		.name = "AD9739A",
++		.channel = {
++			CF_AXI_DDS_CHAN_BUF(0),
++			CF_AXI_DDS_CHAN(0, 0, "1A"),
++			CF_AXI_DDS_CHAN(1, 0, "1B"),
++		},
++		.num_channels = 3,
++		.num_dds_channels = 2,
++		.num_buf_channels = 1,
++
++	},
++	[ID_AD9783] = {
++		.name = "AD9783",
++		.channel = {
++			CF_AXI_DDS_CHAN_BUF(0),
++			CF_AXI_DDS_CHAN(0, 0, "1A"),
++			CF_AXI_DDS_CHAN(1, 0, "1B"),
++		},
++		.num_channels = 3,
++		.num_dds_channels = 2,
++		.num_buf_channels = 1,
++
++	},
++	[ID_AD9136] = {
++		.name = "AD9136",
++		.channel = {
++			{
++				.type = IIO_TEMP,
++				.indexed = 1,
++				.channel = 0,
++				.scan_index = -1,
++				.info_mask_separate =
++					BIT(IIO_CHAN_INFO_PROCESSED) |
++					BIT(IIO_CHAN_INFO_CALIBBIAS),
++			},
++			CF_AXI_DDS_CHAN_BUF(0),
++			CF_AXI_DDS_CHAN_BUF(1),
++			CF_AXI_DDS_CHAN(0, 0, "1A"),
++			CF_AXI_DDS_CHAN(1, 0, "1B"),
++			CF_AXI_DDS_CHAN(2, 0, "2A"),
++			CF_AXI_DDS_CHAN(3, 0, "2B"),
++		},
++		.num_channels = 7,
++		.num_dp_disable_channels = 3,
++		.num_dds_channels = 4,
++		.num_buf_channels = 2,
++	},
++	[ID_AD9144] = {
++		.name = "AD9144",
++		.channel = {
++			{
++				.type = IIO_TEMP,
++				.indexed = 1,
++				.channel = 0,
++				.scan_index = -1,
++				.info_mask_separate =
++					BIT(IIO_CHAN_INFO_PROCESSED) |
++					BIT(IIO_CHAN_INFO_CALIBBIAS),
++			},
++			CF_AXI_DDS_CHAN_BUF(0),
++			CF_AXI_DDS_CHAN_BUF(1),
++			CF_AXI_DDS_CHAN_BUF(2),
++			CF_AXI_DDS_CHAN_BUF(3),
++			CF_AXI_DDS_CHAN(0, 0, "1A"),
++			CF_AXI_DDS_CHAN(1, 0, "1B"),
++			CF_AXI_DDS_CHAN(2, 0, "2A"),
++			CF_AXI_DDS_CHAN(3, 0, "2B"),
++			CF_AXI_DDS_CHAN(4, 0, "3A"),
++			CF_AXI_DDS_CHAN(5, 0, "3B"),
++			CF_AXI_DDS_CHAN(6, 0, "4A"),
++			CF_AXI_DDS_CHAN(7, 0, "4B"),
++		},
++		.num_channels = 13,
++		.num_dp_disable_channels = 5,
++		.num_dds_channels = 8,
++		.num_buf_channels = 4,
++	},
++	[ID_AD9154] = {
++		.name = "AD9154",
++		.channel = {
++			{
++				.type = IIO_TEMP,
++				.indexed = 1,
++				.channel = 0,
++				.scan_index = -1,
++				.info_mask_separate =
++					BIT(IIO_CHAN_INFO_PROCESSED) |
++					BIT(IIO_CHAN_INFO_CALIBBIAS),
++			},
++			CF_AXI_DDS_CHAN_BUF(0),
++			CF_AXI_DDS_CHAN_BUF(1),
++			CF_AXI_DDS_CHAN_BUF(2),
++			CF_AXI_DDS_CHAN_BUF(3),
++			CF_AXI_DDS_CHAN(0, 0, "1A"),
++			CF_AXI_DDS_CHAN(1, 0, "1B"),
++			CF_AXI_DDS_CHAN(2, 0, "2A"),
++			CF_AXI_DDS_CHAN(3, 0, "2B"),
++			CF_AXI_DDS_CHAN(4, 0, "3A"),
++			CF_AXI_DDS_CHAN(5, 0, "3B"),
++			CF_AXI_DDS_CHAN(6, 0, "4A"),
++			CF_AXI_DDS_CHAN(7, 0, "4B"),
++		},
++		.num_channels = 13,
++		.num_dp_disable_channels = 5,
++		.num_dds_channels = 8,
++		.num_buf_channels = 4,
++	},
++	[ID_AD9152] = {
++		.name = "AD9152",
++		.channel = {
++			{
++				.type = IIO_TEMP,
++				.indexed = 1,
++				.channel = 0,
++				.scan_index = -1,
++				.info_mask_separate =
++					BIT(IIO_CHAN_INFO_PROCESSED) |
++					BIT(IIO_CHAN_INFO_CALIBBIAS),
++			},
++			CF_AXI_DDS_CHAN_BUF(0),
++			CF_AXI_DDS_CHAN_BUF(1),
++			CF_AXI_DDS_CHAN(0, 0, "1A"),
++			CF_AXI_DDS_CHAN(1, 0, "1B"),
++			CF_AXI_DDS_CHAN(2, 0, "2A"),
++			CF_AXI_DDS_CHAN(3, 0, "2B"),
++		},
++		.num_channels = 7,
++		.num_dp_disable_channels = 3,
++		.num_dds_channels = 4,
++		.num_buf_channels = 2,
++	},
++	[ID_AD9162] = {
++		.name = "AD9162",
++		.channel = {
++			CF_AXI_DDS_CHAN_BUF(0),
++			CF_AXI_DDS_CHAN(0, 0, "1A"),
++			CF_AXI_DDS_CHAN(1, 0, "1B"),
++		},
++		.num_channels = 3,
++		.num_dds_channels = 2,
++		.num_buf_channels = 1,
++	},
++	[ID_AD9162_COMPLEX] = {
++		.name = "AD9162",
++		.channel = {
++			CF_AXI_DDS_CHAN_BUF_MOD(0, IIO_MOD_I, 0),
++			CF_AXI_DDS_CHAN_BUF_MOD(0, IIO_MOD_Q, 1),
++			CF_AXI_DDS_CHAN(0, 0, "TX1_I_F1"),
++			CF_AXI_DDS_CHAN(1, 0, "TX1_I_F2"),
++			CF_AXI_DDS_CHAN(2, 0, "TX1_Q_F1"),
++			CF_AXI_DDS_CHAN(3, 0, "TX1_Q_F2"),
++		},
++		.num_channels = 6,
++		.num_dp_disable_channels = 2,
++		.num_dds_channels = 4,
++		.num_buf_channels = 2,
++	},
++};
++
++static struct cf_axi_dds_chip_info cf_axi_dds_chip_info_ad9361 = {
++	.name = "AD9361",
++	.channel = {
++		CF_AXI_DDS_CHAN_BUF(0),
++		CF_AXI_DDS_CHAN_BUF(1),
++		CF_AXI_DDS_CHAN_BUF(2),
++		CF_AXI_DDS_CHAN_BUF(3),
++		CF_AXI_DDS_CHAN(0, 0, "TX1_I_F1"),
++		CF_AXI_DDS_CHAN(1, 0, "TX1_I_F2"),
++		CF_AXI_DDS_CHAN(2, 0, "TX1_Q_F1"),
++		CF_AXI_DDS_CHAN(3, 0, "TX1_Q_F2"),
++		CF_AXI_DDS_CHAN(4, 0, "TX2_I_F1"),
++		CF_AXI_DDS_CHAN(5, 0, "TX2_I_F2"),
++		CF_AXI_DDS_CHAN(6, 0, "TX2_Q_F1"),
++		CF_AXI_DDS_CHAN(7, 0, "TX2_Q_F2"),
++	},
++	.num_channels = 12,
++	.num_dds_channels = 8,
++	.num_buf_channels = 4,
++	.scan_masks = ad9361_available_scan_masks,
++};
++
++static struct cf_axi_dds_chip_info cf_axi_dds_chip_info_ad9371 = {
++	.name = "AD9371",
++	.channel = {
++		CF_AXI_DDS_CHAN_BUF(0),
++		CF_AXI_DDS_CHAN_BUF(1),
++		CF_AXI_DDS_CHAN_BUF(2),
++		CF_AXI_DDS_CHAN_BUF(3),
++		CF_AXI_DDS_CHAN(0, 0, "TX1_I_F1"),
++		CF_AXI_DDS_CHAN(1, 0, "TX1_I_F2"),
++		CF_AXI_DDS_CHAN(2, 0, "TX1_Q_F1"),
++		CF_AXI_DDS_CHAN(3, 0, "TX1_Q_F2"),
++		CF_AXI_DDS_CHAN(4, 0, "TX2_I_F1"),
++		CF_AXI_DDS_CHAN(5, 0, "TX2_I_F2"),
++		CF_AXI_DDS_CHAN(6, 0, "TX2_Q_F1"),
++		CF_AXI_DDS_CHAN(7, 0, "TX2_Q_F2"),
++	},
++	.num_channels = 12,
++	.num_dds_channels = 8,
++	.num_buf_channels = 4,
++	.scan_masks = ad9361_available_scan_masks,
++};
++
++static struct cf_axi_dds_chip_info cf_axi_dds_chip_info_adrv9009_x2 = {
++	.name = "ADRV9009-X2",
++	.channel = {
++		CF_AXI_DDS_CHAN_BUF(0),
++		CF_AXI_DDS_CHAN_BUF(1),
++		CF_AXI_DDS_CHAN_BUF(2),
++		CF_AXI_DDS_CHAN_BUF(3),
++		CF_AXI_DDS_CHAN_BUF(4),
++		CF_AXI_DDS_CHAN_BUF(5),
++		CF_AXI_DDS_CHAN_BUF(6),
++		CF_AXI_DDS_CHAN_BUF(7),
++		CF_AXI_DDS_CHAN(0, 0, "TX1_I_F1"),
++		CF_AXI_DDS_CHAN(1, 0, "TX1_I_F2"),
++		CF_AXI_DDS_CHAN(2, 0, "TX1_Q_F1"),
++		CF_AXI_DDS_CHAN(3, 0, "TX1_Q_F2"),
++		CF_AXI_DDS_CHAN(4, 0, "TX2_I_F1"),
++		CF_AXI_DDS_CHAN(5, 0, "TX2_I_F2"),
++		CF_AXI_DDS_CHAN(6, 0, "TX2_Q_F1"),
++		CF_AXI_DDS_CHAN(7, 0, "TX2_Q_F2"),
++		CF_AXI_DDS_CHAN(8, 0, "TX3_I_F1"),
++		CF_AXI_DDS_CHAN(9, 0, "TX3_I_F2"),
++		CF_AXI_DDS_CHAN(10, 0, "TX3_Q_F1"),
++		CF_AXI_DDS_CHAN(11, 0, "TX3_Q_F2"),
++		CF_AXI_DDS_CHAN(12, 0, "TX4_I_F1"),
++		CF_AXI_DDS_CHAN(13, 0, "TX4_I_F2"),
++		CF_AXI_DDS_CHAN(14, 0, "TX4_Q_F1"),
++		CF_AXI_DDS_CHAN(15, 0, "TX4_Q_F2"),
++	},
++	.num_channels = 24,
++	.num_dds_channels = 16,
++	.num_buf_channels = 8,
++	.scan_masks = ad9361_2x2_available_scan_masks,
++};
++
++static struct cf_axi_dds_chip_info cf_axi_dds_chip_info_adrv9009_x4 = {
++	.name = "ADRV9009-X4",
++	.channel = {
++		CF_AXI_DDS_CHAN_BUF(0),
++		CF_AXI_DDS_CHAN_BUF(1),
++		CF_AXI_DDS_CHAN_BUF(2),
++		CF_AXI_DDS_CHAN_BUF(3),
++		CF_AXI_DDS_CHAN_BUF(4),
++		CF_AXI_DDS_CHAN_BUF(5),
++		CF_AXI_DDS_CHAN_BUF(6),
++		CF_AXI_DDS_CHAN_BUF(7),
++		CF_AXI_DDS_CHAN_BUF(8),
++		CF_AXI_DDS_CHAN_BUF(9),
++		CF_AXI_DDS_CHAN_BUF(10),
++		CF_AXI_DDS_CHAN_BUF(11),
++		CF_AXI_DDS_CHAN_BUF(12),
++		CF_AXI_DDS_CHAN_BUF(13),
++		CF_AXI_DDS_CHAN_BUF(14),
++		CF_AXI_DDS_CHAN_BUF(15),
++		CF_AXI_DDS_CHAN(0, 0, "TX1_I_F1"),
++		CF_AXI_DDS_CHAN(1, 0, "TX1_I_F2"),
++		CF_AXI_DDS_CHAN(2, 0, "TX1_Q_F1"),
++		CF_AXI_DDS_CHAN(3, 0, "TX1_Q_F2"),
++		CF_AXI_DDS_CHAN(4, 0, "TX2_I_F1"),
++		CF_AXI_DDS_CHAN(5, 0, "TX2_I_F2"),
++		CF_AXI_DDS_CHAN(6, 0, "TX2_Q_F1"),
++		CF_AXI_DDS_CHAN(7, 0, "TX2_Q_F2"),
++		CF_AXI_DDS_CHAN(8, 0, "TX3_I_F1"),
++		CF_AXI_DDS_CHAN(9, 0, "TX3_I_F2"),
++		CF_AXI_DDS_CHAN(10, 0, "TX3_Q_F1"),
++		CF_AXI_DDS_CHAN(11, 0, "TX3_Q_F2"),
++		CF_AXI_DDS_CHAN(12, 0, "TX4_I_F1"),
++		CF_AXI_DDS_CHAN(13, 0, "TX4_I_F2"),
++		CF_AXI_DDS_CHAN(14, 0, "TX4_Q_F1"),
++		CF_AXI_DDS_CHAN(15, 0, "TX4_Q_F2"),
++		CF_AXI_DDS_CHAN(16, 0, "TX5_I_F1"),
++		CF_AXI_DDS_CHAN(17, 0, "TX5_I_F2"),
++		CF_AXI_DDS_CHAN(18, 0, "TX5_Q_F1"),
++		CF_AXI_DDS_CHAN(19, 0, "TX5_Q_F2"),
++		CF_AXI_DDS_CHAN(20, 0, "TX6_I_F1"),
++		CF_AXI_DDS_CHAN(21, 0, "TX6_I_F2"),
++		CF_AXI_DDS_CHAN(22, 0, "TX6_Q_F1"),
++		CF_AXI_DDS_CHAN(23, 0, "TX6_Q_F2"),
++		CF_AXI_DDS_CHAN(24, 0, "TX7_I_F1"),
++		CF_AXI_DDS_CHAN(25, 0, "TX7_I_F2"),
++		CF_AXI_DDS_CHAN(26, 0, "TX7_Q_F1"),
++		CF_AXI_DDS_CHAN(27, 0, "TX7_Q_F2"),
++		CF_AXI_DDS_CHAN(28, 0, "TX8_I_F1"),
++		CF_AXI_DDS_CHAN(29, 0, "TX8_I_F2"),
++		CF_AXI_DDS_CHAN(30, 0, "TX8_Q_F1"),
++		CF_AXI_DDS_CHAN(31, 0, "TX8_Q_F2"),
++	},
++	.num_channels = 48,
++	.num_dds_channels = 32,
++	.num_buf_channels = 16,
++	.scan_masks = ad9009_4x2_available_scan_masks,
++};
++
++static struct cf_axi_dds_chip_info cf_axi_dds_chip_info_ad9364 = {
++	.name = "AD9364",
++	.channel = {
++		CF_AXI_DDS_CHAN_BUF(0),
++		CF_AXI_DDS_CHAN_BUF(1),
++		CF_AXI_DDS_CHAN(0, 0, "TX1_I_F1"),
++		CF_AXI_DDS_CHAN(1, 0, "TX1_I_F2"),
++		CF_AXI_DDS_CHAN(2, 0, "TX1_Q_F1"),
++		CF_AXI_DDS_CHAN(3, 0, "TX1_Q_F2"),
++	},
++	.num_channels = 6,
++	.num_dds_channels = 4,
++	.num_buf_channels = 2,
++
++};
++
++static struct cf_axi_dds_chip_info cf_axi_dds_chip_info_ad9361x2 = {
++	.name = "AD9361",
++	.channel = {
++		CF_AXI_DDS_CHAN_BUF(0),
++		CF_AXI_DDS_CHAN_BUF(1),
++		CF_AXI_DDS_CHAN_BUF(2),
++		CF_AXI_DDS_CHAN_BUF(3),
++		CF_AXI_DDS_CHAN_BUF_VIRT(4),
++		CF_AXI_DDS_CHAN_BUF_VIRT(5),
++		CF_AXI_DDS_CHAN_BUF_VIRT(6),
++		CF_AXI_DDS_CHAN_BUF_VIRT(7),
++		CF_AXI_DDS_CHAN(0, 0, "TX1_I_F1"),
++		CF_AXI_DDS_CHAN(1, 0, "TX1_I_F2"),
++		CF_AXI_DDS_CHAN(2, 0, "TX1_Q_F1"),
++		CF_AXI_DDS_CHAN(3, 0, "TX1_Q_F2"),
++		CF_AXI_DDS_CHAN(4, 0, "TX2_I_F1"),
++		CF_AXI_DDS_CHAN(5, 0, "TX2_I_F2"),
++		CF_AXI_DDS_CHAN(6, 0, "TX2_Q_F1"),
++		CF_AXI_DDS_CHAN(7, 0, "TX2_Q_F2"),
++	},
++	.num_channels = 16,
++	.num_dds_channels = 8,
++	.num_buf_channels = 8,
++	.num_shadow_slave_channels = 4,
++	.scan_masks = ad9361_2x2_available_scan_masks,
++};
++
++static struct cf_axi_dds_chip_info cf_axi_dds_chip_info_ad9936 = {
++	.name = "AD9963",
++	.channel = {
++		CF_AXI_DDS_CHAN(0, 0, "1A"),
++		CF_AXI_DDS_CHAN(1, 0, "1B"),
++		CF_AXI_DDS_CHAN(2, 0, "2A"),
++		CF_AXI_DDS_CHAN(3, 0, "2B"),
++	},
++	.num_channels = 4,
++	.num_dds_channels = 4,
++	.num_buf_channels = 0,
++};
++
++#define CF_AXI_DDS_ADRV9002_RX2TX2_INFO(_name, _NAME)					\
++	static struct cf_axi_dds_chip_info cf_axi_dds_chip_info_##_name##_rx2tx2 = {	\
++		.name = #_NAME,								\
++		.channel = {								\
++			CF_AXI_DDS_CHAN_BUF(0),						\
++			CF_AXI_DDS_CHAN_BUF(1),						\
++			CF_AXI_DDS_CHAN_BUF(2),						\
++			CF_AXI_DDS_CHAN_BUF(3),						\
++			CF_AXI_DDS_CHAN(0, 0, "TX1_I_F1"),				\
++			CF_AXI_DDS_CHAN(1, 0, "TX1_I_F2"),				\
++			CF_AXI_DDS_CHAN(2, 0, "TX1_Q_F1"),				\
++			CF_AXI_DDS_CHAN(3, 0, "TX1_Q_F2"),				\
++			CF_AXI_DDS_CHAN(4, 0, "TX2_I_F1"),				\
++			CF_AXI_DDS_CHAN(5, 0, "TX2_I_F2"),				\
++			CF_AXI_DDS_CHAN(6, 0, "TX2_Q_F1"),				\
++			CF_AXI_DDS_CHAN(7, 0, "TX2_Q_F2"),				\
++		},									\
++		.num_channels = 12,							\
++		.num_dds_channels = 8,							\
++		.num_buf_channels = 4,							\
++		.scan_masks = adrv9002_rx2tx2_available_scan_masks,			\
++}
++
++CF_AXI_DDS_ADRV9002_RX2TX2_INFO(adrv9002, ADRV9002);
++CF_AXI_DDS_ADRV9002_RX2TX2_INFO(adrv9004, ADRV9004);
++CF_AXI_DDS_ADRV9002_RX2TX2_INFO(adrv9006, ADRV9006);
++
++#define CF_AXI_DDS_ADRV9002_INFO(_name, _NAME)					\
++	static struct cf_axi_dds_chip_info cf_axi_dds_chip_info_##_name = {	\
++		.name = #_NAME,							\
++		.channel = {							\
++			CF_AXI_DDS_CHAN_BUF(0),					\
++			CF_AXI_DDS_CHAN_BUF(1),					\
++			CF_AXI_DDS_CHAN(0, 0, "TX1_I_F1"),			\
++			CF_AXI_DDS_CHAN(1, 0, "TX1_I_F2"),			\
++			CF_AXI_DDS_CHAN(2, 0, "TX1_Q_F1"),			\
++			CF_AXI_DDS_CHAN(3, 0, "TX1_Q_F2"),			\
++		},								\
++		.num_channels = 6,						\
++		.num_dds_channels = 4,						\
++		.num_buf_channels = 2,						\
++		.scan_masks = adrv9002_available_scan_masks,			\
++}
++
++CF_AXI_DDS_ADRV9002_INFO(adrv9002, ADRV9002);
++CF_AXI_DDS_ADRV9002_INFO(adrv9003, ADRV9003);
++CF_AXI_DDS_ADRV9002_INFO(adrv9004, ADRV9004);
++CF_AXI_DDS_ADRV9002_INFO(adrv9005, ADRV9005);
++CF_AXI_DDS_ADRV9002_INFO(adrv9006, ADRV9006);
++
++static const struct iio_info cf_axi_dds_info = {
++	.read_raw = &cf_axi_dds_read_raw,
++	.write_raw = &cf_axi_dds_write_raw,
++	.debugfs_reg_access = &cf_axi_dds_reg_access,
++	.update_scan_mode = &cf_axi_dds_update_scan_mode,
++};
++
++static int cf_axi_dds_debugfs_fifo_en_get(void *data, u64 *val)
++{
++	struct iio_dev *indio_dev = data;
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++
++	*val = st->pl_dma_fifo_en;
++	return 0;
++}
++
++static int cf_axi_dds_debugfs_fifo_en_set(void *data, u64 val)
++{
++	struct iio_dev *indio_dev = data;
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++
++	st->pl_dma_fifo_en = !!val;
++
++	return cf_axi_dds_pl_ddr_fifo_ctrl(st, st->pl_dma_fifo_en);
++}
++
++DEFINE_DEBUGFS_ATTRIBUTE(cf_axi_dds_debugfs_fifo_en_fops,
++			 cf_axi_dds_debugfs_fifo_en_get,
++			 cf_axi_dds_debugfs_fifo_en_set,
++			 "%llu\n");
++
++static int dds_converter_match(struct device *dev, const void *data)
++{
++	return dev->driver && dev->of_node == data;
++}
++
++static struct device *dds_converter_find(struct device *dev)
++{
++	struct device_node *conv_of;
++	struct device *conv_dev;
++
++	conv_of = of_parse_phandle(dev->of_node, "spibus-connected", 0);
++	if (!conv_of)
++		return ERR_PTR(-ENODEV);
++
++	conv_dev = bus_find_device(&spi_bus_type, NULL,
++				   conv_of, dds_converter_match);
++	of_node_put(conv_of);
++	if (!conv_dev)
++		return ERR_PTR(-EPROBE_DEFER);
++
++	return conv_dev;
++}
++
++static void dds_converter_put(void *conv_dev)
++{
++	put_device(conv_dev);
++}
++
++static ssize_t cf_axi_dds_ext_info_read(struct iio_dev *indio_dev,
++				uintptr_t private,
++				const struct iio_chan_spec *chan, char *buf)
++{
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	long long val;
++	unsigned int index;
++	int ret = 0;
++
++	cf_axi_dds_lock(st);
++
++	switch (private) {
++	case CHANNEL_XBAR:
++		index = cf_axi_dds_reg_index(chan);
++		val = dds_read(st, ADI_REG_CHAN_CNTRL_7(index));
++
++		if (val & ADI_DAC_ENABLE_MASK)
++			val = ADI_TO_DAC_SRC_CH_SEL(val);
++		else
++			val = index;
++		break;
++	default:
++		ret = -EINVAL;
++	}
++
++	cf_axi_dds_unlock(st);
++
++	if (ret == 0)
++		ret = sprintf(buf, "%lld\n", val);
++
++	return ret;
++}
++
++static ssize_t cf_axi_dds_ext_info_write(struct iio_dev *indio_dev,
++				uintptr_t private,
++				const struct iio_chan_spec *chan,
++				const char *buf, size_t len)
++{
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++	long long readin;
++	unsigned int index, val;
++	int ret;
++
++	cf_axi_dds_lock(st);
++
++	switch (private) {
++	case CHANNEL_XBAR:
++		ret = kstrtoll(buf, 10, &readin);
++		if (ret)
++			goto out;
++
++		if (readin >= st->chip_info->num_buf_channels) {
++			ret = -EINVAL;
++			goto out;
++		}
++
++		index = cf_axi_dds_reg_index(chan);
++
++		val = dds_read(st, ADI_REG_CHAN_CNTRL_7(index));
++
++		val &= ADI_DAC_DDS_SEL(~0);
++		val |= ADI_DAC_SRC_CH_SEL(readin);
++
++		if (readin != index)
++			val |= ADI_DAC_ENABLE_MASK;
++
++		dds_write(st, ADI_REG_CHAN_CNTRL_7(index), val);
++
++		break;
++	default:
++		ret = -EINVAL;
++	}
++
++out:
++	cf_axi_dds_unlock(st);
++
++	return ret ? ret : len;
++}
++
++static struct iio_chan_spec_ext_info axidds_ext_info[] = {
++	ADI_CALIBPHASE_EXT_INFO,
++	{
++		.name = "channel_crossbar_select",
++		.read = cf_axi_dds_ext_info_read,
++		.write = cf_axi_dds_ext_info_write,
++		.shared = IIO_SEPARATE,
++		.private = CHANNEL_XBAR,
++	},
++	{},
++};
++
++struct axidds_core_info {
++	unsigned int version;
++	bool standalone;
++	bool rate_format_skip_en;
++	bool complex_modified;
++	bool issue_sync_en;
++	struct cf_axi_dds_chip_info *chip_info;
++	unsigned int data_format;
++	unsigned int rate;
++	long info_mask_separate;
++	const char *name;
++	struct iio_chan_spec device_channels[AXIDDS_MAX_NUM_CHANNELS];
++	unsigned int num_device_channels;
++};
++
++static int cf_axi_dds_setup_chip_info_tbl(struct cf_axi_dds_state *st,
++	const struct axidds_core_info *info)
++{
++	u32 i, c, reg, m, n, np;
++
++	reg = dds_read(st, ADI_JESD204_REG_TPL_DESCRIPTOR_1);
++	m = ADI_JESD204_TPL_TO_M(reg);
++
++	if (m == 0 || m > ARRAY_SIZE(st->chip_info_generated.channel))
++		return -EINVAL;
++
++	reg = dds_read(st, ADI_JESD204_REG_TPL_DESCRIPTOR_2);
++	n = ADI_JESD204_TPL_TO_N(reg);
++	np = roundup_pow_of_two(ADI_JESD204_TPL_TO_NP(reg));
++
++	reg = dds_read(st, ADI_REG_CONFIG);
++
++	for (c = 0, i = 0; i < m; i++, c++) {
++		st->chip_info_generated.channel[c].type = IIO_VOLTAGE;
++		st->chip_info_generated.channel[c].output = 1;
++		st->chip_info_generated.channel[c].indexed = 1;
++		st->chip_info_generated.channel[c].modified =
++			info->complex_modified ? 1 : 0;
++		st->chip_info_generated.channel[c].channel =
++			info->complex_modified ? i / 2 : i;
++		st->chip_info_generated.channel[c].channel2 =
++			(i & 1) ? IIO_MOD_Q : IIO_MOD_I;
++		st->chip_info_generated.channel[c].scan_index = i;
++		st->chip_info_generated.channel[c].info_mask_shared_by_type =
++			BIT(IIO_CHAN_INFO_SAMP_FREQ);
++
++		if (!(reg & ADI_IQCORRECTION_DISABLE)) {
++			st->chip_info_generated.channel[c].info_mask_separate =
++				BIT(IIO_CHAN_INFO_CALIBSCALE);
++			st->chip_info_generated.channel[c].ext_info =
++				(reg & ADI_XBAR_ENABLE) ? axidds_ext_info : dds_iq_ext_info;
++		} else if (reg & ADI_XBAR_ENABLE) {
++			st->chip_info_generated.channel[c].ext_info = &axidds_ext_info[1];
++		}
++
++		st->chip_info_generated.channel[c].info_mask_separate |=
++			info->info_mask_separate;
++
++		st->chip_info_generated.channel[c].scan_type.realbits = n;
++		st->chip_info_generated.channel[c].scan_type.storagebits = np;
++		st->chip_info_generated.channel[c].scan_type.shift = np - n;
++		st->chip_info_generated.channel[c].scan_type.sign = 's';
++	}
++
++	if (!(reg & ADI_DDS_DISABLE)) {
++		for (i = 0; i < 2 * m; i++, c++) {
++			if (c > ARRAY_SIZE(st->chip_info_generated.channel))
++				return -EINVAL;
++			st->chip_info_generated.channel[c].type =
++				IIO_ALTVOLTAGE;
++			st->chip_info_generated.channel[c].output = 1;
++			st->chip_info_generated.channel[c].indexed = 1;
++			st->chip_info_generated.channel[c].channel = i;
++			st->chip_info_generated.channel[c].scan_index = -1;
++			st->chip_info_generated.channel
++				[c].info_mask_shared_by_type =
++				BIT(IIO_CHAN_INFO_SAMP_FREQ);
++			st->chip_info_generated.channel[c].info_mask_separate =
++				BIT(IIO_CHAN_INFO_RAW) |
++				BIT(IIO_CHAN_INFO_SCALE) |
++				BIT(IIO_CHAN_INFO_PHASE) |
++				BIT(IIO_CHAN_INFO_FREQUENCY);
++
++			st->chip_info_generated.channel[c].ext_info =
++				cf_axi_dds_ext_info;
++			if (info->complex_modified) {
++				if (i < ARRAY_SIZE(dds_extend_names_complex))
++					st->chip_info_generated.channel[c].extend_name =
++						dds_extend_names_complex[i];
++			} else {
++				if (i < ARRAY_SIZE(dds_extend_names))
++					st->chip_info_generated.channel[c].extend_name =
++						dds_extend_names[i];
++			}
++		}
++	}
++
++	st->chip_info_generated.num_dds_channels = i;
++
++	for (i = 0; i < info->num_device_channels; i++, c++) {
++		if (c > ARRAY_SIZE(st->chip_info_generated.channel))
++			return -EINVAL;
++		memcpy(&st->chip_info_generated.channel[c],
++			&info->device_channels[i],
++			sizeof(info->device_channels[0]));
++	}
++
++	st->chip_info_generated.num_channels = c;
++	st->chip_info_generated.num_dp_disable_channels = m;
++	st->chip_info_generated.num_buf_channels = m;
++	st->chip_info_generated.name = info->name;
++
++	return 0;
++}
++
++static const struct axidds_core_info ad9122_6_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'a'),
++	.rate = 1,
++	.data_format = ADI_DATA_FORMAT,
++	.issue_sync_en = 1,
++};
++
++static const struct axidds_core_info ad9361_6_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'a'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad936x_conv driver */
++	.rate = 3,
++	.chip_info = &cf_axi_dds_chip_info_ad9361,
++};
++
++static const struct axidds_core_info ad9364_6_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'a'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad936x_conv driver */
++	.rate = 1,
++	.chip_info = &cf_axi_dds_chip_info_ad9364,
++};
++
++static const struct axidds_core_info ad9361x2_6_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'a'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad936x_conv driver */
++	.rate = 3,
++	.chip_info = &cf_axi_dds_chip_info_ad9361x2,
++	.issue_sync_en = 1,
++};
++
++static const struct axidds_core_info ad9144_7_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'a'),
++	.rate = 1,
++	.issue_sync_en = 1,
++	.complex_modified = false,
++	.device_channels = {{
++		.type = IIO_TEMP,
++		.indexed = 1,
++		.channel = 0,
++		.scan_index = -1,
++		.info_mask_separate =
++			BIT(IIO_CHAN_INFO_PROCESSED) |
++			BIT(IIO_CHAN_INFO_CALIBBIAS),
++	}},
++	.num_device_channels = 1,
++};
++
++static const struct axidds_core_info ad9739a_8_00_b_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'b'),
++	.rate = 1,
++	.data_format = ADI_DATA_FORMAT,
++	.issue_sync_en = 1,
++};
++
++static const struct axidds_core_info ad9783_1_0_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'b'),
++	.rate = 1,
++};
++
++static const struct axidds_core_info ad9371_6_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'a'),
++	.standalone = true,
++	.rate = 3,
++	.chip_info = &cf_axi_dds_chip_info_ad9371,
++};
++
++static const struct axidds_core_info adrv9009_x2_9_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'a'),
++	.standalone = true,
++	.rate = 3,
++	.chip_info = &cf_axi_dds_chip_info_adrv9009_x2,
++};
++
++static const struct axidds_core_info adrv9009_x4_9_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'a'),
++	.standalone = true,
++	.rate = 3,
++	.chip_info = &cf_axi_dds_chip_info_adrv9009_x4,
++};
++
++static const struct axidds_core_info ad9162_1_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'a'),
++	.rate = 1,
++};
++
++static const struct axidds_core_info ad9963_1_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 0, 'a'),
++	.standalone = true,
++	.rate = 0,
++	.chip_info = &cf_axi_dds_chip_info_ad9936,
++};
++
++static const struct axidds_core_info ad9081_1_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.name = "AD9081",
++	.standalone = true,
++	.complex_modified = true,
++};
++
++static const struct axidds_core_info ad9081_1_00_a_real_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.name = "AD9081",
++	.standalone = true,
++	.complex_modified = false,
++};
++
++static const struct axidds_core_info ad9172_1_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.name = "AD917x",
++	.complex_modified = true,
++	.info_mask_separate = BIT(IIO_CHAN_INFO_SCALE),
++};
++
++static const struct axidds_core_info adrv9002_9_01_b_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad9002_conv driver */
++	.chip_info = &cf_axi_dds_chip_info_adrv9002,
++};
++
++static const struct axidds_core_info adrv9002_rx2tx2_9_01_b_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad9002_conv driver */
++	.chip_info = &cf_axi_dds_chip_info_adrv9002_rx2tx2,
++};
++
++static const struct axidds_core_info adrv9003_9_01_b_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad9002_conv driver */
++	.chip_info = &cf_axi_dds_chip_info_adrv9003,
++};
++
++static const struct axidds_core_info adrv9004_9_01_b_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad9002_conv driver */
++	.chip_info = &cf_axi_dds_chip_info_adrv9004,
++};
++
++static const struct axidds_core_info adrv9004_rx2tx2_9_01_b_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad9002_conv driver */
++	.chip_info = &cf_axi_dds_chip_info_adrv9004_rx2tx2,
++};
++
++static const struct axidds_core_info adrv9005_9_01_b_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad9002_conv driver */
++	.chip_info = &cf_axi_dds_chip_info_adrv9005
++};
++
++static const struct axidds_core_info adrv9006_9_01_b_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad9002_conv driver */
++	.chip_info = &cf_axi_dds_chip_info_adrv9006,
++};
++
++static const struct axidds_core_info adrv9006_rx2tx2_9_01_b_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.standalone = true,
++	.rate_format_skip_en = true, /* Set by the ad9002_conv driver */
++	.chip_info = &cf_axi_dds_chip_info_adrv9006_rx2tx2,
++};
++
++static const struct axidds_core_info adrv9025_1_00_a_info = {
++	.version = ADI_AXI_PCORE_VER(9, 1, 'b'),
++	.name = "ADRV9025",
++	.standalone = true,
++	.complex_modified = true,
++};
++
++/* Match table for of_platform binding */
++static const struct of_device_id cf_axi_dds_of_match[] = {
++	{ .compatible = "adi,axi-ad9122-6.00.a", .data = &ad9122_6_00_a_info},
++	{ .compatible = "adi,axi-ad9136-1.0", .data = &ad9144_7_00_a_info },
++	{ .compatible = "adi,axi-ad9144-1.0", .data = &ad9144_7_00_a_info, },
++	{ .compatible = "adi,axi-ad9154-1.0", .data = &ad9144_7_00_a_info, },
++	{ .compatible = "adi,axi-ad9739a-8.00.b", .data = &ad9739a_8_00_b_info},
++	{
++	    .compatible = "adi,axi-ad9361x2-dds-6.00.a",
++	    .data = &ad9361x2_6_00_a_info,
++	}, {
++	    .compatible = "adi,axi-ad9361-dds-6.00.a",
++	    .data = &ad9361_6_00_a_info,
++	}, {
++	    .compatible = "adi,axi-ad9364-dds-6.00.a",
++	    .data = &ad9364_6_00_a_info,
++	}, {
++	    .compatible = "adi,axi-ad9371-tx-1.0",
++	    .data = &ad9371_6_00_a_info,
++	}, {
++	    .compatible = "adi,axi-adrv9009-tx-1.0",
++	    .data = &ad9371_6_00_a_info,
++	}, {
++	    .compatible = "adi,axi-adrv9009-x2-tx-1.0",
++	    .data = &adrv9009_x2_9_00_a_info,
++	}, {
++            .compatible = "adi,axi-adrv9009-x4-tx-1.0",
++            .data = &adrv9009_x4_9_00_a_info,
++        }, {
++	    .compatible = "adi,axi-ad9162-1.0",
++	    .data = &ad9162_1_00_a_info,
++	}, {
++	    .compatible = "adi,axi-ad9783-1.0",
++	    .data = &ad9783_1_0_info,
++	}, {
++	    .compatible = "adi,axi-ad9963-dds-1.00.a",
++	    .data = &ad9963_1_00_a_info,
++	}, {
++	    .compatible = "adi,axi-ad9172-1.0",
++	    .data = &ad9172_1_00_a_info,
++	}, {
++	    .compatible = "adi,axi-ad9081-tx-1.0",
++	    .data = &ad9081_1_00_a_info,
++	}, {
++	    .compatible = "adi,axi-ad9081-tx-1.0-real",
++	    .data = &ad9081_1_00_a_real_info,
++	}, {
++	    .compatible = "adi,axi-adrv9002-tx-1.0",
++	    .data = &adrv9002_9_01_b_info
++	},{
++	    .compatible = "adi,axi-adrv9002-rx2tx2-1.0",
++	    .data = &adrv9002_rx2tx2_9_01_b_info
++	},{
++	    .compatible = "adi,axi-adrv9003-tx-1.0",
++	    .data = &adrv9003_9_01_b_info
++	}, {
++	    .compatible = "adi,axi-adrv9004-tx-1.0",
++	    .data = &adrv9004_9_01_b_info
++	}, {
++	    .compatible = "adi,axi-adrv9004-rx2tx2-1.0",
++	    .data = &adrv9004_rx2tx2_9_01_b_info
++	}, {
++	    .compatible = "adi,axi-adrv9005-tx-1.0",
++	    .data = &adrv9005_9_01_b_info
++	}, {
++	    .compatible = "adi,axi-adrv9006-tx-1.0",
++	    .data = &adrv9006_9_01_b_info
++	}, {
++	    .compatible = "adi,axi-adrv9006-rx2tx2-1.0",
++	    .data = &adrv9006_rx2tx2_9_01_b_info
++	}, {
++	    .compatible = "adi,axi-adrv9025-tx-1.0",
++	    .data = &adrv9025_1_00_a_info,
++	},
++	{ },
++};
++MODULE_DEVICE_TABLE(of, cf_axi_dds_of_match);
++
++static int cf_axi_append_attrs(struct iio_dev *indio_dev,
++	const struct attribute_group *add_group, unsigned int skip_cnt)
++{
++	size_t old_cnt = 0, add_cnt = 0, new_cnt;
++	struct attribute **attrs;
++	struct attribute_group *group;
++	struct iio_info	*iio_info = (struct iio_info *) indio_dev->info;
++
++	if (!add_group)
++		return -EINVAL;
++
++	if (indio_dev->info->attrs) {
++		attrs = indio_dev->info->attrs->attrs;
++		while (*attrs++ != NULL)
++			old_cnt++;
++	} else if (!skip_cnt) {
++		iio_info->attrs = add_group;
++
++		return 0;
++	}
++
++	if (add_group->attrs) {
++		attrs = add_group->attrs;
++		while (*attrs++ != NULL)
++			add_cnt++;
++	}
++
++	if (skip_cnt > add_cnt)
++		return -EINVAL;
++
++	add_cnt -= skip_cnt;
++	new_cnt = old_cnt + add_cnt + 1;
++	attrs = devm_kcalloc(indio_dev->dev.parent, new_cnt,
++		sizeof(*attrs), GFP_KERNEL);
++	if (!attrs)
++		return -ENOMEM;
++
++	group = devm_kzalloc(indio_dev->dev.parent,
++		sizeof(*group), GFP_KERNEL);
++	if (!group)
++		return -ENOMEM;
++
++	if (old_cnt)
++		memcpy(attrs, indio_dev->info->attrs->attrs,
++			old_cnt * sizeof(*attrs));
++	memcpy(attrs + old_cnt, add_group->attrs, add_cnt * sizeof(*attrs));
++	attrs[new_cnt - 1] = NULL;
++	group->attrs = attrs;
++
++	iio_info->attrs = group;
++
++	return 0;
++}
++
++static void dds_clk_disable(void *clk)
++{
++	clk_disable_unprepare(clk);
++}
++
++static void dds_clk_notifier_unreg(void *data)
++{
++	struct cf_axi_dds_state *st = data;
++
++	clk_notifier_unregister(st->clk, &st->clk_nb);
++}
++
++static int cf_axi_dds_probe(struct platform_device *pdev)
++{
++
++	struct device_node *np = pdev->dev.of_node;
++	struct cf_axi_converter *conv = NULL;
++	const struct axidds_core_info *info;
++	const struct of_device_id *id;
++	struct cf_axi_dds_state *st;
++	struct iio_dev *indio_dev;
++	struct resource *res;
++	unsigned int ctrl_2, config;
++	unsigned int rate;
++	unsigned int drp_status;
++	int timeout = 100;
++	int ret;
++
++	id = of_match_device(cf_axi_dds_of_match, &pdev->dev);
++	if (!id || !id->data)
++		return -ENODEV;
++
++	info = id->data;
++
++	dev_dbg(&pdev->dev, "Device Tree Probing \'%s\'\n",
++			np->name);
++
++	indio_dev = devm_iio_device_alloc(&pdev->dev, sizeof(*st));
++	if (!indio_dev)
++		return -ENOMEM;
++
++	st = iio_priv(indio_dev);
++	st->indio_dev = indio_dev;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res)
++		return -EINVAL;
++	st->regs_size = resource_size(res);
++	st->regs = devm_ioremap(&pdev->dev, res->start, resource_size(res));
++	if (!st->regs)
++		return -ENOMEM;
++
++	if (info->standalone) {
++		st->clk = devm_clk_get(&pdev->dev, "sampl_clk");
++		if (IS_ERR(st->clk))
++			return PTR_ERR(st->clk);
++
++		of_clk_get_scale(np, "sampl_clk", &st->clkscale);
++
++		ret = clk_prepare_enable(st->clk);
++		if (ret < 0)
++			return ret;
++
++		ret = devm_add_action_or_reset(&pdev->dev, dds_clk_disable, st->clk);
++		if (ret)
++			return ret;
++
++		st->dac_clk = clk_get_rate_scaled(st->clk, &st->clkscale);
++
++		st->clk_nb.notifier_call = cf_axi_dds_rate_change;
++		ret = clk_notifier_register(st->clk, &st->clk_nb);
++		if (ret)
++			return ret;
++
++		ret = devm_add_action_or_reset(&pdev->dev, dds_clk_notifier_unreg, st);
++		if (ret)
++			return ret;
++
++		if (info->chip_info) {
++			st->chip_info = info->chip_info;
++		} else {
++			ret = cf_axi_dds_setup_chip_info_tbl(st, info);
++			if (ret) {
++				dev_err(&pdev->dev,
++					"Invalid number of converters identified");
++				return ret;
++			}
++
++			st->chip_info = &st->chip_info_generated;
++		}
++
++		mutex_init(&st->lock);
++	} else {
++		st->dev_spi = dds_converter_find(&pdev->dev);
++		if (IS_ERR(st->dev_spi))
++			return PTR_ERR(st->dev_spi);
++
++		ret = devm_add_action_or_reset(&pdev->dev, dds_converter_put, st->dev_spi);
++		if (ret)
++			return ret;
++
++		conv = to_converter(st->dev_spi);
++		if (IS_ERR(conv))
++			return PTR_ERR(conv);
++
++		iio_device_set_drvdata(indio_dev, conv);
++		conv->indio_dev = indio_dev;
++		conv->pcore_sync = cf_axi_dds_sync_frame;
++		conv->pcore_set_sed_pattern = cf_axi_dds_set_sed_pattern;
++		mutex_init(&conv->lock);
++
++		st->dac_clk = conv->get_data_clk(conv);
++
++		if (conv->id == ID_AUTO_SYNTH_PARAM) {
++			ret = cf_axi_dds_setup_chip_info_tbl(st, info);
++			if (ret) {
++				dev_err(&pdev->dev,
++					"Invalid number of converters identified");
++				return ret;
++			}
++
++			st->chip_info = &st->chip_info_generated;
++		} else {
++			st->chip_info = &cf_axi_dds_chip_info_tbl[conv->id];
++		}
++	}
++
++	/*
++	 * Sanity check that we did not got 0. Otherwise this will lead to a div by 0 exception.
++	 * We will try EPROBE_DEFER as a last resort. Might be that the converter is still
++	 * busy...
++	 */
++	if (!st->dac_clk) {
++		dev_err(&pdev->dev, "Cannot have dac_clk=0. Deferring probe...\n");
++		return -EPROBE_DEFER;
++	}
++
++	st->issue_sync_en = info->issue_sync_en;
++	st->standalone = info->standalone;
++	st->version = dds_read(st, ADI_AXI_REG_VERSION);
++
++	config = dds_read(st, ADI_REG_CONFIG);
++	st->ext_sync_avail = !!(config & ADI_EXT_SYNC);
++	st->dp_disable = false; /* FIXME: resolve later which reg & bit to read for this */
++
++	if (ADI_AXI_PCORE_VER_MAJOR(st->version) >
++		ADI_AXI_PCORE_VER_MAJOR(info->version)) {
++		dev_err(&pdev->dev, "Major version mismatch between PCORE and driver. Driver expected %d.%.2d.%c, PCORE reported %d.%.2d.%c\n",
++			ADI_AXI_PCORE_VER_MAJOR(info->version),
++			ADI_AXI_PCORE_VER_MINOR(info->version),
++			ADI_AXI_PCORE_VER_PATCH(info->version),
++			ADI_AXI_PCORE_VER_MAJOR(st->version),
++			ADI_AXI_PCORE_VER_MINOR(st->version),
++			ADI_AXI_PCORE_VER_PATCH(st->version));
++		return -ENODEV;
++	}
++
++	indio_dev->dev.parent = &pdev->dev;
++	indio_dev->name = np->name;
++	indio_dev->channels = st->chip_info->channel;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->num_channels = (st->dp_disable ?
++		st->chip_info->num_dp_disable_channels :
++		st->chip_info->num_channels);
++
++	st->iio_info = cf_axi_dds_info;
++	if (conv)
++		st->iio_info.attrs = conv->attrs;
++	indio_dev->info = &st->iio_info;
++
++	dds_write(st, ADI_REG_RSTN, 0x0);
++	dds_write(st, ADI_REG_RSTN, ADI_MMCM_RSTN);
++
++	do {
++		drp_status = dds_read(st, ADI_REG_DRP_STATUS);
++		if (drp_status & ADI_DRP_LOCKED)
++			break;
++		msleep(1);
++	} while (timeout--);
++
++	if (timeout == -1) {
++		dev_err(&pdev->dev, "DRP unlocked.\n");
++		return -ETIMEDOUT;
++	}
++
++	dds_write(st, ADI_REG_RSTN, ADI_RSTN | ADI_MMCM_RSTN);
++
++	if (info)
++		rate = info->rate;
++	else
++		rate = 1;
++
++	if (info && !info->rate_format_skip_en)
++		dds_write(st, ADI_REG_RATECNTRL, ADI_RATE(rate));
++
++	if (conv && conv->setup) {
++		ret = conv->setup(conv);
++		if (ret < 0)
++			return ret;
++	}
++
++	ctrl_2 = 0;
++	if (of_property_read_bool(np, "adi,axi-dds-parity-enable"))
++		ctrl_2 |= ADI_PAR_ENB;
++	if (of_property_read_bool(np, "adi,axi-dds-parity-type-odd"))
++		ctrl_2 |= ADI_PAR_TYPE;
++	if (of_property_read_bool(np, "adi,axi-dds-1-rf-channel"))
++		ctrl_2 |= ADI_R1_MODE;
++
++	if (info)
++		ctrl_2 |= info->data_format;
++	else
++		ctrl_2 |= ADI_DATA_FORMAT;
++
++	if (info && !info->rate_format_skip_en)
++		dds_write(st, ADI_REG_CNTRL_2, ctrl_2);
++
++	cf_axi_dds_datasel(st, -1, DATA_SEL_DDS);
++
++	if (!st->dp_disable) {
++		u32 scale, frequency, phase, i, skip_attrib = 0;
++
++		scale = 0x1000; /* 0.250 */
++		frequency = 40000000;
++
++		of_property_read_u32(np, "adi,axi-dds-default-scale", &scale);
++		of_property_read_u32(np, "adi,axi-dds-default-frequency",
++				     &frequency);
++
++		for (i = 0; i < st->chip_info->num_dds_channels; i += 2) {
++			if ((i / 2) % 2)
++				phase = 0;
++			else
++				phase = 90000;
++
++			cf_axi_dds_default_setup(st, i, phase,
++						 frequency, scale);
++			cf_axi_dds_default_setup(st, i + 1, phase,
++						 frequency, scale);
++		}
++
++		for (i = 0; i < st->chip_info->num_buf_channels; i++)
++			if (i % 2)
++				dds_write(st, ADI_REG_CHAN_CNTRL_8(i),
++					ADI_IQCOR_COEFF_2(0x4000) |
++					ADI_IQCOR_COEFF_1(0));
++			else
++				dds_write(st, ADI_REG_CHAN_CNTRL_8(i),
++					ADI_IQCOR_COEFF_2(0) |
++					ADI_IQCOR_COEFF_1(0x4000));
++
++		cf_axi_dds_update_chan_spec(st, st->chip_info->channel,
++				st->chip_info->num_channels);
++
++		if (of_property_read_bool(np,
++			"adi,axi-interpolation-core-available")) {
++			st->interpolation_factor = 1;
++
++			st->interpolation_gpio = devm_gpiod_get_optional(&pdev->dev,
++							      "interpolation",
++							      GPIOD_OUT_LOW);
++			if (IS_ERR(st->interpolation_gpio))
++				dev_err(&pdev->dev, "interpolation gpio error\n");
++		} else {
++			skip_attrib = 1;
++		}
++
++		ret = cf_axi_append_attrs(indio_dev,
++			&cf_axi_int_attribute_group, skip_attrib);
++		if (ret) {
++			dev_err(&pdev->dev,
++				"Failed to add sysfs attributes (%d)\n", ret);
++			return ret;
++		}
++
++	}
++
++	st->enable = true;
++	cf_axi_dds_start_sync(st, 0);
++	cf_axi_dds_sync_frame(indio_dev);
++
++	if (!st->dp_disable && !dds_read(st, ADI_AXI_REG_ID)) {
++
++		if (st->chip_info->num_shadow_slave_channels) {
++			u32 regs[2];
++
++			ret = of_property_read_u32_array(pdev->dev.of_node,
++					"slavecore-reg", regs,
++					ARRAY_SIZE(regs));
++			if (!ret) {
++				st->slave_regs = ioremap(regs[0], regs[1]);
++				if (st->slave_regs)
++					st->have_slave_channels =
++						st->chip_info->num_shadow_slave_channels;
++
++			}
++		}
++
++		st->pl_dma_fifo_en =
++			of_property_read_bool(np, "adi,axi-pl-fifo-enable");
++
++		if (of_find_property(np, "dmas", NULL)) {
++			ret = cf_axi_dds_configure_buffer(indio_dev);
++			if (ret)
++				return ret;
++
++			indio_dev->available_scan_masks =
++				st->chip_info->scan_masks;
++		}
++
++	} else if (dds_read(st, ADI_AXI_REG_ID)) {
++		u32 regs[2];
++
++		ret = of_property_read_u32_array(pdev->dev.of_node,
++				"mastercore-reg", regs, ARRAY_SIZE(regs));
++		if (!ret)
++			st->master_regs = ioremap(regs[0], regs[1]);
++	}
++
++	ret = devm_iio_device_register(&pdev->dev, indio_dev);
++	if (ret)
++		return ret;
++
++	st->plddrbypass_gpio = devm_gpiod_get_optional(&pdev->dev,
++			"plddrbypass", GPIOD_ASIS);
++	if (!IS_ERR_OR_NULL(st->plddrbypass_gpio)
++		&& iio_get_debugfs_dentry(indio_dev))
++		debugfs_create_file_unsafe("pl_ddr_fifo_enable", 0644,
++				iio_get_debugfs_dentry(indio_dev),
++				indio_dev, &cf_axi_dds_debugfs_fifo_en_fops);
++
++	platform_set_drvdata(pdev, indio_dev);
++
++	dev_info(&pdev->dev,
++		 "Analog Devices CF_AXI_DDS_DDS %s (%d.%.2d.%c) at 0x%08llX mapped to 0x%p, probed DDS %s\n",
++		 dds_read(st, ADI_AXI_REG_ID) ? "SLAVE" : "MASTER",
++		 ADI_AXI_PCORE_VER_MAJOR(st->version),
++		 ADI_AXI_PCORE_VER_MINOR(st->version),
++		 ADI_AXI_PCORE_VER_PATCH(st->version),
++		 (unsigned long long)res->start, st->regs, st->chip_info->name);
++
++	return 0;
++}
++
++static struct platform_driver cf_axi_dds_driver = {
++	.driver = {
++		.name = "cf_axi_dds",
++		.owner = THIS_MODULE,
++		.of_match_table = cf_axi_dds_of_match,
++	},
++	.probe		= cf_axi_dds_probe,
++};
++module_platform_driver(cf_axi_dds_driver);
++
++MODULE_AUTHOR("Michael Hennerich <michael.hennerich@analog.com>");
++MODULE_DESCRIPTION("Analog Devices DDS");
++MODULE_LICENSE("GPL v2");
++MODULE_IMPORT_NS("IIO_DMAENGINE_BUFFER");
+diff --git a/drivers/iio/frequency/cf_axi_dds.h b/drivers/iio/frequency/cf_axi_dds.h
+new file mode 100644
+index 0000000..255f800
+--- /dev/null
++++ b/drivers/iio/frequency/cf_axi_dds.h
+@@ -0,0 +1,321 @@
++/*
++ * DDS PCORE/COREFPGA Module
++ *
++ * Copyright 2012-2014 Analog Devices Inc.
++ *
++ * Licensed under the GPL-2.
++ */
++
++#ifndef ADI_AXI_DDS_H_
++#define ADI_AXI_DDS_H_
++
++#include <linux/adi-axi-common.h>
++#include <linux/spi/spi.h>
++#include <linux/clk/clkscale.h>
++
++#define ADI_REG_CONFIG			0x000C
++#define ADI_IQCORRECTION_DISABLE	(1 << 0)
++#define ADI_DCFILTER_DISABLE		(1 << 1)
++#define ADI_DATAFORMAT_DISABLE		(1 << 2)
++#define ADI_USERPORTS_DISABLE		(1 << 3)
++#define ADI_MODE_1R1T			(1 << 4)
++#define ADI_DELAY_CONTROL_DISABLE	(1 << 5)
++#define ADI_DDS_DISABLE			(1 << 6)
++#define ADI_CMOS_OR_LVDS_N		(1 << 7)
++#define ADI_PPS_RECEIVER_ENABLE		(1 << 8)
++#define ADI_SCALECORRECTION_ONLY	(1 << 9)
++#define ADI_XBAR_ENABLE			(1 << 10)
++#define ADI_EXT_SYNC			(1 << 12)
++
++/* DAC COMMON */
++
++#define ADI_REG_RSTN		0x0040
++#define ADI_RSTN		(1 << 0)
++#define ADI_MMCM_RSTN		(1 << 1)
++
++#define ADI_REG_CNTRL_1		0x0044
++#define ADI_SYNC		(1 << 0) /* v8.0 */
++#define ADI_EXT_SYNC_ARM	(1 << 1)
++#define ADI_EXT_SYNC_DISARM	(1 << 2)
++#define ADI_MANUAL_SYNC_REQUEST	(1 << 8)
++
++#define ADI_REG_CNTRL_2		0x0048
++#define ADI_PAR_TYPE		(1 << 7)
++#define ADI_PAR_ENB		(1 << 6)
++#define ADI_R1_MODE		(1 << 5)
++#define ADI_DATA_FORMAT		(1 << 4)
++#define ADI_DATA_SEL(x)		(((x) & 0xF) << 0) /* v7.0 */
++#define ADI_TO_DATA_SEL(x)	(((x) >> 0) & 0xF) /* v7.0 */
++
++enum dds_data_select {
++	DATA_SEL_DDS,
++	DATA_SEL_SED,
++	DATA_SEL_DMA,
++	DATA_SEL_ZERO,	/* OUTPUT 0 */
++	DATA_SEL_INV_PN7,
++	DATA_SEL_INV_PN15,
++	DATA_SEL_PN7,
++	DATA_SEL_PN15,
++	DATA_SEL_LB,	/* loopback data (ADC) */
++	DATA_SEL_PNXX,	/* (Device specific) */
++	DATA_SEL_RAMP_NIBBLE,
++	DATA_SEL_RAMP_16,
++};
++
++
++#define ADI_REG_RATECNTRL	0x004C
++#define ADI_RATE(x)		(((x) & 0xFF) << 0)
++#define ADI_TO_RATE(x)		(((x) >> 0) & 0xFF)
++
++#define ADI_REG_FRAME		0x0050
++#define ADI_FRAME		(1 << 0)
++
++#define ADI_REG_CLK_FREQ	0x0054
++#define ADI_CLK_FREQ(x)		(((x) & 0xFFFFFFFF) << 0)
++#define ADI_TO_CLK_FREQ(x)	(((x) >> 0) & 0xFFFFFFFF)
++
++#define ADI_REG_CLK_RATIO	0x0058
++#define ADI_CLK_RATIO(x)	(((x) & 0xFFFFFFFF) << 0)
++#define ADI_TO_CLK_RATIO(x)	(((x) >> 0) & 0xFFFFFFFF)
++
++#define ADI_REG_STATUS		0x005C
++#define ADI_STATUS		(1 << 0)
++
++#define ADI_REG_SYNC_STATUS	0x0068
++#define ADI_ADC_SYNC_STATUS	(1 << 0)
++
++#define ADI_REG_DRP_CNTRL	0x0070
++#define ADI_DRP_SEL		(1 << 29)
++#define ADI_DRP_RWN		(1 << 28)
++#define ADI_DRP_ADDRESS(x)	(((x) & 0xFFF) << 16)
++#define ADI_TO_DRP_ADDRESS(x)	(((x) >> 16) & 0xFFF)
++#define ADI_DRP_WDATA(x)	(((x) & 0xFFFF) << 0)
++#define ADI_TO_DRP_WDATA(x)	(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_DRP_STATUS	0x0074
++#define ADI_DRP_LOCKED		(1 << 17)
++#define ADI_DRP_STATUS		(1 << 16)
++#define ADI_DRP_RDATA(x)	(((x) & 0xFFFF) << 0)
++#define ADI_TO_DRP_RDATA(x)	(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_VDMA_FRMCNT	0x0084
++#define ADI_VDMA_FRMCNT(x)	(((x) & 0xFFFFFFFF) << 0)
++#define ADI_TO_VDMA_FRMCNT(x)	(((x) >> 0) & 0xFFFFFFFF)
++
++#define ADI_REG_VDMA_STATUS	0x0088
++#define ADI_VDMA_OVF		(1 << 1)
++#define ADI_VDMA_UNF		(1 << 0)
++
++#define ADI_REG_USR_CNTRL_1	0x00A0
++#define ADI_USR_CHANMAX(x)	(((x) & 0xFF) << 0)
++#define ADI_TO_USR_CHANMAX(x)	(((x) >> 0) & 0xFF)
++
++#define ADI_REG_DAC_GP_CONTROL	0x00BC
++
++/* DAC CHANNEL */
++
++#define ADI_REG_CHAN_CNTRL_1_IIOCHAN(x)	(0x0400 + ((x) >> 1) * 0x40 + ((x) & 1) * 0x8)
++#define ADI_DDS_SCALE(x)		(((x) & 0xFFFF) << 0)
++#define ADI_TO_DDS_SCALE(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_CHAN_CNTRL_2_IIOCHAN(x)	(0x0404 + ((x) >> 1) * 0x40 + ((x) & 1) * 0x8)
++#define ADI_DDS_INIT(x)			(((x) & 0xFFFF) << 16)
++#define ADI_TO_DDS_INIT(x)		(((x) >> 16) & 0xFFFF)
++#define ADI_DDS_INCR(x)			(((x) & 0xFFFF) << 0)
++#define ADI_TO_DDS_INCR(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_CHAN_CNTRL_1(c)		(0x0400 + (c) * 0x40)
++#define ADI_DDS_SCALE_1(x)		(((x) & 0xFFFF) << 0)
++#define ADI_TO_DDS_SCALE_1(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_CHAN_CNTRL_2(c)		(0x0404 + (c) * 0x40)
++#define ADI_DDS_INIT_1(x)		(((x) & 0xFFFF) << 16)
++#define ADI_TO_DDS_INIT_1(x)		(((x) >> 16) & 0xFFFF)
++#define ADI_DDS_INCR_1(x)		(((x) & 0xFFFF) << 0)
++#define ADI_TO_DDS_INCR_1(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_CHAN_CNTRL_3(c)		(0x0408 + (c) * 0x40)
++#define ADI_DDS_SCALE_2(x)		(((x) & 0xFFFF) << 0)
++#define ADI_TO_DDS_SCALE_2(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_CHAN_CNTRL_4(c)		(0x040C + (c) * 0x40)
++#define ADI_DDS_INIT_2(x)		(((x) & 0xFFFF) << 16)
++#define ADI_TO_DDS_INIT_2(x)		(((x) >> 16) & 0xFFFF)
++#define ADI_DDS_INCR_2(x)		(((x) & 0xFFFF) << 0)
++#define ADI_TO_DDS_INCR_2(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_CHAN_CNTRL_5(c)		(0x0410 + (c) * 0x40)
++#define ADI_DDS_PATT_2(x)		(((x) & 0xFFFF) << 16)
++#define ADI_TO_DDS_PATT_2(x)		(((x) >> 16) & 0xFFFF)
++#define ADI_DDS_PATT_1(x)		(((x) & 0xFFFF) << 0)
++#define ADI_TO_DDS_PATT_1(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_CHAN_CNTRL_6(c)		(0x0414 + (c) * 0x40)
++#define ADI_IQCOR_ENB			(1 << 2) /* v8.0 */
++//#define ADI_DAC_LB_ENB			(1 << 1) /* v7.0 */
++//#define ADI_DAC_PN_ENB 			(1 << 0) /* v7.0 */
++
++#define ADI_REG_CHAN_CNTRL_7(c)		(0x0418 + (c) * 0x40) /* v8.0 */
++#define ADI_DAC_DDS_SEL(x)		(((x) & 0xF) << 0)
++#define ADI_TO_DAC_DDS_SEL(x)		(((x) >> 0) & 0xF)
++#define ADI_DAC_SRC_CH_SEL(x)		(((x) & 0xFF) << 8)
++#define ADI_TO_DAC_SRC_CH_SEL(x)	(((x) >> 8) & 0xFF)
++#define ADI_DAC_ENABLE_MASK		(1 << 16)
++
++#define ADI_REG_CHAN_CNTRL_8(c)		(0x041C + (c) * 0x40) /* v8.0 */
++#define ADI_IQCOR_COEFF_1(x)		(((x) & 0xFFFF) << 16)
++#define ADI_TO_IQCOR_COEFF_1(x)		(((x) >> 16) & 0xFFFF)
++#define ADI_IQCOR_COEFF_2(x)		(((x) & 0xFFFF) << 0)
++#define ADI_TO_IQCOR_COEFF_2(x)		(((x) >> 0) & 0xFFFF)
++
++#define ADI_REG_USR_CNTRL_3(c)			(0x0420 + (c) * 0x40)
++#define ADI_USR_DATATYPE_BE			(1 << 25)
++#define ADI_USR_DATATYPE_SIGNED			(1 << 24)
++#define ADI_USR_DATATYPE_SHIFT(x)		(((x) & 0xFF) << 16)
++#define ADI_TO_USR_DATATYPE_SHIFT(x)		(((x) >> 16) & 0xFF)
++#define ADI_USR_DATATYPE_TOTAL_BITS(x)		(((x) & 0xFF) << 8)
++#define ADI_TO_USR_DATATYPE_TOTAL_BITS(x)	(((x) >> 8) & 0xFF)
++#define ADI_USR_DATATYPE_BITS(x)		(((x) & 0xFF) << 0)
++#define ADI_TO_USR_DATATYPE_BITS(x)		(((x) >> 0) & 0xFF)
++
++#define ADI_REG_USR_CNTRL_4(c)		(0x0424 + (c) * 0x40)
++#define ADI_USR_INTERPOLATION_M(x)	(((x) & 0x1FFFF) << 15)
++#define ADI_TO_USR_INTERPOLATION_M(x)	(((x) >> 15) & 0x1FFFF)
++#define ADI_USR_INTERPOLATION_N(x)	(((x) & 0xFFFF) << 0)
++#define ADI_TO_USR_INTERPOLATION_N(x)	(((x) >> 0) & 0xFFFF)
++
++
++#define AXIDDS_MAX_DMA_SIZE		(6 * 1024 * 1024) /* Randomly picked */
++
++/* debugfs direct register access */
++#define DEBUGFS_DRA_PCORE_REG_MAGIC	0x80000000
++
++#define AXIDDS_MAX_NUM_BUF_CHAN 64
++#define AXIDDS_MAX_NUM_DDS_CHAN (2 * AXIDDS_MAX_NUM_BUF_CHAN)
++#define AXIDDS_MAX_NUM_CHANNELS (AXIDDS_MAX_NUM_BUF_CHAN + \
++				 AXIDDS_MAX_NUM_DDS_CHAN)
++
++enum {
++	ID_AD9122,
++	ID_AD9739A,
++	ID_AD9783,
++	ID_AD9135,
++	ID_AD9136,
++	ID_AD9144,
++	ID_AD9152,
++	ID_AD9154,
++	ID_AD9162,
++	ID_AD9162_COMPLEX,
++	ID_AUTO_SYNTH_PARAM = ~0,
++};
++
++enum fifo_ctrl {
++	FIFO_UNSET,
++	FIFO_DISABLE,
++	FIFO_ENABLE,
++};
++
++struct cf_axi_dds_chip_info {
++	const char *name;
++	unsigned int num_channels;
++	unsigned int num_dds_channels;
++	unsigned int num_dp_disable_channels;
++	unsigned int num_buf_channels;
++	unsigned num_shadow_slave_channels;
++	const unsigned long *scan_masks;
++	struct iio_chan_spec channel[AXIDDS_MAX_NUM_CHANNELS];
++};
++
++struct cf_axi_dds_state;
++
++enum {
++	CLK_DATA,
++	CLK_DAC,
++	CLK_REF,
++	CLK_NUM,
++};
++
++enum cf_axi_dds_ext_info {
++	CHANNEL_XBAR,
++};
++
++struct cf_axi_converter {
++	struct spi_device	*spi;
++	struct clk		*clk[CLK_NUM];
++	struct clock_scale	clkscale[CLK_NUM];
++	void		*phy;
++	struct gpio_desc			*pwrdown_gpio;
++	struct gpio_desc			*reset_gpio;
++	struct gpio_desc			*txen_gpio[2];
++	unsigned	id;
++	unsigned	interp_factor;
++	unsigned	fcenter_shift;
++	unsigned long	intp_modes[5];
++	unsigned long	cs_modes[17];
++	int		temp_calib;
++	unsigned	temp_calib_code;
++	int		temp_slope;
++	/*
++	 * shared lock between the converter and axi_dds to sync
++	 * accesses/configurations to/with the IP core. The axi_dds driver is
++	 * responsible to initialize this lock.
++	 */
++	struct mutex	lock;
++	int		(*read)(struct spi_device *spi, unsigned reg);
++	int		(*write)(struct spi_device *spi,
++				 unsigned reg, unsigned val);
++	int		(*setup)(struct cf_axi_converter *conv);
++	int		(*get_fifo_status)(struct cf_axi_converter *conv);
++	unsigned long long	(*get_data_clk)(struct cf_axi_converter *conv);
++
++	int (*read_raw)(struct iio_dev *indio_dev,
++			struct iio_chan_spec const *chan,
++			int *val,
++			int *val2,
++			long mask);
++
++	int (*write_raw)(struct iio_dev *indio_dev,
++			 struct iio_chan_spec const *chan,
++			 int val,
++			 int val2,
++			 long mask);
++	const struct attribute_group	*attrs;
++	struct iio_dev	*indio_dev;
++	void		(*pcore_set_sed_pattern)(struct iio_dev *indio_dev,
++						 unsigned chan, unsigned pat1,
++						 unsigned pat2);
++	int		(*pcore_sync)(struct iio_dev *indio_dev);
++};
++
++static inline struct cf_axi_converter *to_converter(struct device *dev)
++{
++	struct cf_axi_converter *conv = spi_get_drvdata(to_spi_device(dev));
++
++	if (conv)
++		return conv;
++
++	return ERR_PTR(-ENODEV);
++};
++
++int cf_axi_dds_configure_buffer(struct iio_dev *indio_dev);
++int cf_axi_dds_datasel(struct cf_axi_dds_state *st,
++		       int channel, enum dds_data_select sel);
++void cf_axi_dds_start_sync(struct cf_axi_dds_state *st, int sync_dma);
++int cf_axi_dds_pl_ddr_fifo_ctrl(struct cf_axi_dds_state *st, bool enable);
++
++/*
++ * IO accessors
++ */
++
++void dds_write(struct cf_axi_dds_state *st,
++	       unsigned int reg, unsigned int val);
++int dds_read(struct cf_axi_dds_state *st, unsigned int reg);
++void dds_slave_write(struct cf_axi_dds_state *st,
++		     unsigned int reg, unsigned int val);
++unsigned int dds_slave_read(struct cf_axi_dds_state *st, unsigned int reg);
++void dds_master_write(struct cf_axi_dds_state *st,
++		      unsigned int reg, unsigned int val);
++
++bool cf_axi_dds_dma_fifo_en(struct cf_axi_dds_state *st);
++
++#endif /* ADI_AXI_DDS_H_ */
+diff --git a/drivers/iio/frequency/cf_axi_dds_buffer_stream.c b/drivers/iio/frequency/cf_axi_dds_buffer_stream.c
+new file mode 100644
+index 0000000..33e2727
+--- /dev/null
++++ b/drivers/iio/frequency/cf_axi_dds_buffer_stream.c
+@@ -0,0 +1,62 @@
++/*
++ * DDS PCORE/COREFPGA Module
++ *
++ * Copyright 2012-2014 Analog Devices Inc.
++ *
++ * Licensed under the GPL-2.
++ */
++
++#include <linux/slab.h>
++#include <linux/kernel.h>
++#include <linux/io.h>
++#include <linux/dma-mapping.h>
++#include <linux/dmaengine.h>
++#include <linux/uaccess.h>
++
++#include <linux/iio/iio.h>
++#include <linux/iio/sysfs.h>
++#include <linux/iio/buffer.h>
++#include <linux/iio/buffer_impl.h>
++#include <linux/iio/buffer-dma.h>
++#include <linux/iio/buffer-dmaengine.h>
++
++#include "cf_axi_dds.h"
++
++static int dds_buffer_state_set(struct iio_dev *indio_dev, bool state)
++{
++	struct cf_axi_dds_state *st = iio_priv(indio_dev);
++
++
++	if (!state)
++		return cf_axi_dds_datasel(st, -1, DATA_SEL_DDS);
++
++	dds_write(st, ADI_REG_VDMA_STATUS, ADI_VDMA_OVF | ADI_VDMA_UNF);
++
++	cf_axi_dds_start_sync(st, 1);
++
++	return 0;
++}
++
++static int dds_buffer_preenable(struct iio_dev *indio_dev)
++{
++	return dds_buffer_state_set(indio_dev, 1);
++}
++
++static int dds_buffer_postdisable(struct iio_dev *indio_dev)
++{
++	return dds_buffer_state_set(indio_dev, 0);
++}
++
++static const struct iio_buffer_setup_ops dds_buffer_setup_ops = {
++	.preenable = &dds_buffer_preenable,
++	.postdisable = &dds_buffer_postdisable,
++};
++
++int cf_axi_dds_configure_buffer(struct iio_dev *indio_dev)
++{
++	indio_dev->setup_ops = &dds_buffer_setup_ops;
++	return devm_iio_dmaengine_buffer_setup_ext(indio_dev->dev.parent,
++						   indio_dev, "tx",
++						   IIO_BUFFER_DIRECTION_OUT);
++}
++MODULE_IMPORT_NS("IIO_DMAENGINE_BUFFER");
+diff --git a/include/linux/adi-axi-common.h b/include/linux/adi-axi-common.h
+index e7ba393..308a84c 100644
+--- a/include/linux/adi-axi-common.h
++++ b/include/linux/adi-axi-common.h
+@@ -14,6 +14,8 @@
+ #define ADI_AXI_COMMON_H_
+ 
+ #define ADI_AXI_REG_VERSION			0x0000
++#define ADI_AXI_REG_ID				0x0004
++#define ADI_AXI_REG_SCRATCH			0x0008
+ #define ADI_AXI_REG_FPGA_INFO			0x001C
+ 
+ #define ADI_AXI_PCORE_VER(major, minor, patch)	\
+diff --git a/include/linux/clk/clkscale.h b/include/linux/clk/clkscale.h
+new file mode 100644
+index 0000000..f966fed
+--- /dev/null
++++ b/include/linux/clk/clkscale.h
+@@ -0,0 +1,58 @@
++#ifndef CLK_SCLAE_H_
++#define CLK_SCLAE_H_
++
++#include <linux/clk.h>
++#include <linux/of.h>
++#include <linux/math64.h>
++
++
++struct clock_scale {
++	u32 mult;
++	u32 div;
++};
++
++static inline int of_clk_get_scale(struct device_node *np, const char *name, struct clock_scale *scale)
++{
++	char property[80];
++	u32 vals[2];
++	int ret;
++
++	scale->mult = 1;
++	scale->div = 1;
++
++	ret = snprintf(property, 80,  "%s%sclock-scales", name ? name : "", name ? "-" : "");
++	if (ret < 0)
++		return -EINVAL;
++
++	ret = of_property_read_u32_array(np, property, vals, 2);
++	if (!ret)  {
++		scale->mult = vals[0] ? vals[0] : 1;
++		scale->div = vals[1] ? vals[1] : 1;
++	}
++
++	return ret;
++}
++
++static inline unsigned long long clk_get_rate_scaled(struct clk *clk, struct clock_scale *scale)
++{
++	return div_u64((u64)clk_get_rate(clk) * scale->div, scale->mult);
++
++}
++
++static inline unsigned long long clk_set_rate_scaled(struct clk *clk, unsigned long long rate, struct clock_scale *scale)
++{
++	return clk_set_rate(clk, div_u64(rate * scale->mult, scale->div));
++}
++
++static inline unsigned long to_ccf_scaled(unsigned long long rate, struct clock_scale *scale)
++{
++
++	return div_u64(rate * scale->mult, scale->div);
++}
++
++static inline unsigned long long from_ccf_scaled(unsigned long long rate, struct clock_scale *scale)
++{
++	return div_u64(rate * scale->div, scale->mult);
++}
++
++#endif /* CLK_SCLAE_H_ */
+diff --git a/include/linux/iio/adi-calibphase.h b/include/linux/iio/adi-calibphase.h
+new file mode 100644
+index 0000000..49158ad
+--- /dev/null
++++ b/include/linux/iio/adi-calibphase.h
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#ifndef IIO_ADI_CALIBPHASE_H
++#define IIO_ADI_CALIBPHASE_H
++
++#include <linux/iio/iio.h>
++
++/* Private read_raw/write_raw selector. Never use this as a bit number:
++ * the 6.18 channel info masks already use all 32 bits on ARM.
++ */
++#define ADI_CALIBPHASE (-1L)
++
++static inline ssize_t adi_calibphase_read(struct iio_dev *dev, uintptr_t priv,
++					  const struct iio_chan_spec *chan,
++					  char *buf)
++{
++	int v[2], ret;
++
++	ret = dev->info->read_raw(dev, chan, &v[0], &v[1], ADI_CALIBPHASE);
++	if (ret < 0)
++		return ret;
++
++	return iio_format_value(buf, ret, ARRAY_SIZE(v), v);
++}
++
++static inline ssize_t adi_calibphase_write(struct iio_dev *dev, uintptr_t priv,
++					   const struct iio_chan_spec *chan,
++					   const char *buf, size_t len)
++{
++	int val, val2, ret;
++
++	ret = iio_str_to_fixpoint(buf, 100000, &val, &val2);
++	if (ret)
++		return ret;
++	ret = dev->info->write_raw(dev, chan, val, val2, ADI_CALIBPHASE);
++	if (ret)
++		return ret;
++	return len;
++}
++
++#define ADI_CALIBPHASE_EXT_INFO { .name = "calibphase", .shared = IIO_SEPARATE, \
++	.read = adi_calibphase_read, .write = adi_calibphase_write }
++
++#endif
+diff --git a/include/linux/jesd204/adi-common.h b/include/linux/jesd204/adi-common.h
+new file mode 100644
+index 0000000..3ca251d
+--- /dev/null
++++ b/include/linux/jesd204/adi-common.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Analog Devices common definitions for JESD204 IP cores
++ *
++ * Copyright 2020 Analog Devices Inc.
++ *
++ * https://wiki.analog.com/resources/fpga/docs/axi_ip
++ * https://wiki.analog.com/resources/fpga/docs/hdl/regmap
++ * https://wiki.analog.com/resources/fpga/peripherals/jesd204/jesd204_tpl_adc
++ * https://wiki.analog.com/resources/fpga/peripherals/jesd204/jesd204_tpl_dac
++ */
++#ifndef _ADI_JESD204_H_
++#define _ADI_JESD204_H_
++
++/* JESD TPL COMMON */
++
++#define ADI_JESD204_REG_TPL_CNTRL		0x0200
++#define ADI_JESD204_REG_TPL_STATUS		0x0204
++#define ADI_JESD204_REG_TPL_DESCRIPTOR_1	0x0240
++#define ADI_JESD204_REG_TPL_DESCRIPTOR_2	0x0244
++
++#define ADI_JESD204_TPL_TO_M(x)			(((x) >> 0) & 0xFF)
++#define ADI_JESD204_TPL_TO_L(x)			(((x) >> 8) & 0xFF)
++#define ADI_JESD204_TPL_TO_S(x)			(((x) >> 16) & 0xFF)
++#define ADI_JESD204_TPL_TO_F(x)			(((x) >> 24) & 0xFF)
++
++#define ADI_JESD204_TPL_TO_N(x)			(((x) >> 0) & 0xFF)
++#define ADI_JESD204_TPL_TO_NP(x)		(((x) >> 8) & 0xFF)
++
++#define ADI_JESD204_TPL_TO_PROFILE_NUM(x)	(((x) >> 0) & 0xF)
++#define ADI_JESD204_PROFILE_SEL(x)		((x) & 0xF)
++
++#endif

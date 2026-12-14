@@ -1,0 +1,7 @@
+# hop map instant lands on an event that gets skipped by a late tx;
+# APPLY must still happen while that (later-rejected) candidate is
+# examined during the search, before the finally-accepted late k.
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 aa
+hopmap 300 0300000000000000000f
+tx 1087500000 0

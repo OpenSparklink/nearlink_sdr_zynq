@@ -1,0 +1,5 @@
+# 'now' is far in the future: several events between last_k and the
+# accepted one are skipped over silently (no output for skipped k's)
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 aa
+tx 1075000000 0

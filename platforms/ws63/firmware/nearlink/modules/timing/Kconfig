@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+config WS63_FACTORY_TX_ALIGNMENT
+    bool "Word-align the factory PRBS9 Polar 3/4 TX buffer"
+    depends on AT_GLE && !SAMPLE_ENABLE
+    default n
+    help
+        Dedicated UART AT test image for 255-byte SLE factory transmissions.
+        Requires the controller ABI verified against the SDK 1.10.108 library.
+
+config WS63_TIMING_SUITE
+    bool "UART-selectable bounded SLE timing tests"
+    depends on WS63_FACTORY_TX_ALIGNMENT
+    default n

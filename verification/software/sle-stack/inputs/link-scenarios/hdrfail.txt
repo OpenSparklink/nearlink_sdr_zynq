@@ -1,0 +1,6 @@
+# rx hdrfail behaves exactly like rx none (header CRC12 failed)
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 112233
+tx 1000000000 0
+rx hdrfail
+tx 1000000000 0

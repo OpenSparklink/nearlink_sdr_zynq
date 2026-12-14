@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "purpose": "Inputs of gen_test_vectors.py, gen_access_vectors.py and test_connect_vectors.py.",
+  "files": [
+    {
+      "path": "sle_sync.py",
+      "sha256": "8a74a47a33e893bf22fa51413fc854060ded12a8b41dc0f8c8af233ed8f19b9b",
+      "bytes": 1581
+    },
+    {
+      "path": "scan-tail.json",
+      "sha256": "58d4f7adaafbe7a6f056f344a2e4562821462672f4dfbc2cfdf49448f3aa79ae",
+      "bytes": 9455
+    },
+    {
+      "path": "sle_conn_decode_e56436.json",
+      "sha256": "f3baa95d452cd5382b25f0a99e0ac1a084979cb8a3f0425ef3ee41f0c9b8a79b",
+      "bytes": 1754
+    },
+    {
+      "path": "access-frames.json",
+      "sha256": "dd7c78dc81c63312f7a97492961e106c512b7287fe1c11d8a2ec2175928bea71",
+      "bytes": 1414
+    },
+    {
+      "path": "connection-frames.json",
+      "sha256": "f610c629604650be5151a93fb237c6191a9a5182b8eccdbcf025eb1613966598",
+      "bytes": 25194
+    },
+    {
+      "path": "timing.json",
+      "sha256": "05272bdd0dea9fa431c8e67a40940026a0e7dfe0a4d12d94d1e8f7a91dadec0d",
+      "bytes": 59931
+    }
+  ]
+}

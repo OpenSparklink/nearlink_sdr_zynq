@@ -1,0 +1,18 @@
+{
+  "project": "ChengluJin/8bit_datapath_AES",
+  "revision": "695dc8e8e9b4d4c39e4e14888a25cbef3362e7a4",
+  "url": "https://codeload.github.com/ChengluJin/8bit_datapath_AES/tar.gz/695dc8e8e9b4d4c39e4e14888a25cbef3362e7a4",
+  "archive_sha256": "41b0620b82de5d436770246ef78b2bcfd76408cc628b17b59dbf8cd81d1ede55",
+  "license": "MIT",
+  "files_sha256": {
+    "LICENSE": "2b6bfa300c75939041300200f60461de8ee737ee39aea319ed8a978d0c4868c7",
+    "AES128/aes_top.v": "709d43a24122c956704858f3d8cb90510e13a31b30309499da464bc2628be518",
+    "AES128/aes_data_path.v": "858f2e681468a294efdf505b6e6da965603ea0111ea5bf229691292a3e5ab5ee",
+    "AES128/byte_permutation_unit.v": "351a8922beaa1553591ad036f72ed7d468f02033c2699420da0eb711c4c59f24",
+    "AES128/key_expansion.v": "b25f07551295e6f5190bdb94968e8cc1a2f93bf36efaa70cf18998fa9c26d246",
+    "AES128/mixcolumn.v": "90c8d7a11d22da6f8bf49be834e7b7c5c0300d4b6e9c103e4b3e4559cadfdcf7",
+    "AES128/mux.v": "a616b5ff53cdc01d1702e39e421aa17b6662a4d1af2d0a228fae089cb9786bea",
+    "AES128/parallel_serial_converter.v": "3ac9591380319ffe2cfa0f3bce2c389049c9a6b4ef0f89fca012cafac91b5c66",
+    "AES128/sbox_case_4.v": "6424962c54d9d10cb61d9c219856e5047a1d492225d0cc204a2204809f7aa948"
+  }
+}

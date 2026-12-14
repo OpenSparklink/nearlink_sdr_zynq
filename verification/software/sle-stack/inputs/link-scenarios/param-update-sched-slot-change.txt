@@ -1,0 +1,10 @@
+# param update that also changes sched_slot away from 4 (125us):
+# base_slot restarts at 0 for the new schedule
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 aa
+param 300 100 50 75 0 0 508 2 0
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0

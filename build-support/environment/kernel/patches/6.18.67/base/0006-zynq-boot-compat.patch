@@ -1,0 +1,94 @@
+Subject: [PATCH 6/6] ARM: zynq: retain E310 reboot status ABI and built-in IPIP/VLAN
+
+Port the ADI reboot code mechanism from e14e351533f934047ba0473e836e561682ec67fe.
+Restrict debugfs to the matching board and owner. Keep zero-code restarts unchanged.
+
+diff --git a/arch/arm/mach-zynq/Kconfig b/arch/arm/mach-zynq/Kconfig
+index 05be5aa..f3add0c 100644
+--- a/arch/arm/mach-zynq/Kconfig
++++ b/arch/arm/mach-zynq/Kconfig
+@@ -15,3 +15,11 @@ config ARCH_ZYNQ
+ 	select SOC_BUS
+ 	help
+ 	  Support for Xilinx Zynq ARM Cortex A9 Platform
++
++config XILINX_RESET_CODE
++	bool "ADI Zynq bootloader reboot status interface"
++	depends on ARCH_ZYNQ && DEBUG_FS
++	help
++	  Expose the ADI zynq_rst/code interface for boards whose
++	  bootloaders consume the low 16 bits of SLCR reboot status.
++	  Leave disabled unless the bootloader implements this protocol.
+diff --git a/arch/arm/mach-zynq/slcr.c b/arch/arm/mach-zynq/slcr.c
+index 6aae14b..452bdd1 100644
+--- a/arch/arm/mach-zynq/slcr.c
++++ b/arch/arm/mach-zynq/slcr.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/io.h>
++#include <linux/debugfs.h>
+ #include <linux/reboot.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/of_address.h>
+@@ -29,6 +30,24 @@
+ static void __iomem *zynq_slcr_base;
+ static struct regmap *zynq_slcr_regmap;
+ 
++#ifdef CONFIG_XILINX_RESET_CODE
++/* ADI vendor ABI. Store the request in RAM until the restart notifier. */
++static u16 zynq_rst_code;
++
++static int __init zynq_rst_code_init(void)
++{
++	struct dentry *dir;
++
++	if (!of_machine_is_compatible("microphase,antsdr-e310"))
++		return 0;
++	dir = debugfs_create_dir("zynq_rst", NULL);
++	if (!IS_ERR_OR_NULL(dir))
++		debugfs_create_x16("code", 0600, dir, &zynq_rst_code);
++	return 0;
++}
++late_initcall(zynq_rst_code_init);
++#endif
++
+ /**
+  * zynq_slcr_write - Write to a register in SLCR block
+  *
+@@ -104,6 +123,14 @@ int zynq_slcr_system_restart(struct notifier_block *nb,
+ 	 * This is a temporary solution until we know more.
+ 	 */
+ 	zynq_slcr_read(&reboot, SLCR_REBOOT_STATUS_OFFSET);
++#ifdef CONFIG_XILINX_RESET_CODE
++	{
++		u16 code = READ_ONCE(zynq_rst_code);
++
++		if (code)
++			reboot = (reboot & 0xffff0000) | code;
++	}
++#endif
+ 	zynq_slcr_write(reboot & 0xF0FFFFFF, SLCR_REBOOT_STATUS_OFFSET);
+ 	zynq_slcr_write(1, SLCR_PS_RST_CTRL_OFFSET);
+ 	return 0;
+diff --git a/arch/arm/configs/zynq_ant_defconfig b/arch/arm/configs/zynq_ant_defconfig
+--- a/arch/arm/configs/zynq_ant_defconfig
++++ b/arch/arm/configs/zynq_ant_defconfig
+@@ -17,6 +17,7 @@
+ CONFIG_EXPERT=y
+ CONFIG_PERF_EVENTS=y
+ CONFIG_ARCH_ZYNQ=y
++CONFIG_XILINX_RESET_CODE=y
+ CONFIG_PL310_ERRATA_588369=y
+ CONFIG_PL310_ERRATA_727915=y
+ CONFIG_PL310_ERRATA_769419=y
+@@ -49,7 +50,9 @@
+ CONFIG_IP_PNP_DHCP=y
+ CONFIG_IP_PNP_BOOTP=y
+ CONFIG_IP_PNP_RARP=y
++CONFIG_NET_IPIP=y
+ # CONFIG_IPV6 is not set
++CONFIG_VLAN_8021Q=y
+ CONFIG_CFG80211=y
+ CONFIG_MAC80211=y
+ CONFIG_MAC80211_LEDS=y

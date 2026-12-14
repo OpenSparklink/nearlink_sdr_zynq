@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+config WS63_UNIFIED_APP
+    bool "Resident NearLink SLE application"
+    depends on AT_GLE && !SAMPLE_ENABLE
+    select WS63_FACTORY_TX_ALIGNMENT
+    select WS63_TIMING_SUITE
+    select SUPPORT_SLE_CENTRAL
+    select SUPPORT_SLE_PERIPHERAL
+    default n
+    help
+        UART-selected discovery, secure client/server, PHY marker and finite
+        factory timing tests. The application starts idle after reset.
+
+source "$(FBB_PROJECT_DIR)/modules/timing/Kconfig"

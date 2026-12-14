@@ -1,0 +1,10 @@
+# param update, same slot length (sched_slot stays 4/125us); only
+# period/base_slot/timeout change at the switch
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 aa
+param 300 100 50 125 0 0 508 4 0
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0

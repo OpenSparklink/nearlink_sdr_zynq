@@ -1,0 +1,7 @@
+# ref_slot corresponds to an event already at/before last_k -> ERR
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 aa
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0
+param 200 100 50 125 0 0 508 4 0

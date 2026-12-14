@@ -1,0 +1,12 @@
+# hop map with only 2 usable channels: exercises hop_channel's remap
+# branch (r % 76 not in 'used') on most/all events
+init 1000000000 0 100 4 abcdef 06000000000000000000 508 125
+push 3 aa
+tx 1012500000 0
+tx 1025000000 0
+tx 1037500000 0
+tx 1050000000 0
+tx 1062500000 0
+tx 1075000000 0
+tx 1087500000 0
+tx 1100000000 0

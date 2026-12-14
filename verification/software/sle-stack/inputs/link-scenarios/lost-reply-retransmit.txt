@@ -1,0 +1,8 @@
+# rx none -> G must retransmit the same PDU with the same SN
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 aabbcc
+tx 1000000000 0
+rx none
+tx 1000000000 0
+rx ok 1 1 0 0 3 -
+tx 1000000000 0

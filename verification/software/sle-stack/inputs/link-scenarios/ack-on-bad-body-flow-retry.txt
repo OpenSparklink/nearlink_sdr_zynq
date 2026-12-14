@@ -1,0 +1,10 @@
+# Header ACK survives a failed body. Retry the same peer SN with flow set.
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 2 4ce648
+push 1 e6
+tx 1000000002 0
+rx bodyfail 0 0 1 0 2 3
+tx 1025000000 0
+rx ok 0 0 0 1 1 c036
+tx 1037500002 1000
+rx ok 0 0 0 1 1 c036

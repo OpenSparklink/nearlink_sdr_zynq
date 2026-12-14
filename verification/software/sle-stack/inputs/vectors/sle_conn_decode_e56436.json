@@ -1,0 +1,99 @@
+{
+ "lid": "e56436",
+ "sync": "01100010101011011000001001001000",
+ "crc12_init": "0x546",
+ "frames": [
+  {
+   "t": 24.751951833333333,
+   "f": 2422,
+   "snr_db": 52.4,
+   "dev_khz": 269.5,
+   "raw_header": "10001100110000011011110100010000",
+   "candidates": [
+    {
+     "seed": 92,
+     "seed_low6": 28,
+     "seed_bit6": 1,
+     "info_bits": "00100000000000000000",
+     "pkt_type": 0,
+     "empty": 1,
+     "sn": 0,
+     "nesn": 0,
+     "flow": 0,
+     "mgmt_rx": 0,
+     "rsv": 0,
+     "length": 0
+    }
+   ]
+  },
+  {
+   "t": 24.7521985,
+   "f": 2422,
+   "snr_db": 69.8,
+   "dev_khz": 283.7,
+   "raw_header": "10000100110000011011011100110101",
+   "candidates": [
+    {
+     "seed": 92,
+     "seed_low6": 28,
+     "seed_bit6": 1,
+     "info_bits": "00101000000000000000",
+     "pkt_type": 0,
+     "empty": 1,
+     "sn": 0,
+     "nesn": 1,
+     "flow": 0,
+     "mgmt_rx": 0,
+     "rsv": 0,
+     "length": 0
+    }
+   ]
+  },
+  {
+   "t": 24.939456333333332,
+   "f": 2425,
+   "snr_db": 43.4,
+   "dev_khz": 248.4,
+   "raw_header": "11001100010100101111001001100000",
+   "candidates": [
+    {
+     "seed": 120,
+     "seed_low6": 56,
+     "seed_bit6": 1,
+     "info_bits": "00100000000000000000",
+     "pkt_type": 0,
+     "empty": 1,
+     "sn": 0,
+     "nesn": 0,
+     "flow": 0,
+     "mgmt_rx": 0,
+     "rsv": 0,
+     "length": 0
+    }
+   ]
+  },
+  {
+   "t": 24.939703,
+   "f": 2425,
+   "snr_db": 60.6,
+   "dev_khz": 258.7,
+   "raw_header": "11001100010100101111001001100000",
+   "candidates": [
+    {
+     "seed": 120,
+     "seed_low6": 56,
+     "seed_bit6": 1,
+     "info_bits": "00100000000000000000",
+     "pkt_type": 0,
+     "empty": 1,
+     "sn": 0,
+     "nesn": 0,
+     "flow": 0,
+     "mgmt_rx": 0,
+     "rsv": 0,
+     "length": 0
+    }
+   ]
+  }
+ ]
+}

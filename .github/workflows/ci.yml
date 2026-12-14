@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check repository and dependency manifest
+        run: |
+          python3 -B build-support/environment/tree_check.py
+          python3 -B verification/source/check_names.py
+          python3 -B build-support/environment/fetch_deps.py --list
+          python3 -B build-support/environment/fetch_deps.py --dry-run --profile all
+      - name: Test Rust core
+        run: cargo test --locked -p sle-controller -p sle-application
+      - name: Install simulator and audio headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iverilog libspa-0.2-dev
+      - name: Build and test host tools and audio buffer
+        run: |
+          make e310-tools
+          build/e310-tools/host/profile --selftest
+          cc -std=gnu11 -O2 examples/audio/test_pcm_buffer.c $(pkg-config --cflags libspa-0.2) -o build/test_pcm_buffer
+          build/test_pcm_buffer
+      - name: Test Python tools and PHY models
+        run: |
+          python3 -B examples/video/test_sle_video.py
+          python3 -B tools/ws63-trace/test_ws63_trace_decode.py
+          python3 -B verification/platform/tools/test_ws63_trace_buffer.py
+          python3 -B verification/fpga/phy/reply/test_timed_reply_contract.py
+          python3 -B verification/fpga/phy/gfsk_tx/gen_rom.py --check
+          python3 -B verification/fpga/phy/iq_replay/test_model.py
+      - name: Simulate RTL with Icarus Verilog
+        run: |
+          python3 -B verification/fpga/phy/reply/run.py
+          python3 -B verification/fpga/phy/rx_queue/check.py --service-only
+          python3 -B verification/fpga/phy/sec_subsystem/run.py --top tb_sec_trng

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+if(DEFINED CONFIG_WS63_FACTORY_TX_ALIGNMENT)
+    file(SHA256 "${FBB_SDK_DIR}/protocol/bt/controller/bgtp/ws63-liteos-app/libbgtp.a" controller_sha256)
+    if(NOT controller_sha256 STREQUAL "bfedcd51bf15e4ccda299ad09ccc09d212ef1e150d98fc80dde099c409c892e2")
+        message(FATAL_ERROR "Unexpected WS63 SLE controller ABI")
+    endif()
+    list(APPEND SOURCES "${CMAKE_CURRENT_LIST_DIR}/factory_tx_alignment.c")
+    target_link_options(${TARGET_NAME} PRIVATE -Wl,--wrap=evt_task_single_task_start)
+endif()
+if(DEFINED CONFIG_WS63_TIMING_SUITE)
+    list(APPEND SOURCES "${CMAKE_CURRENT_LIST_DIR}/timing_suite.c")
+endif()

@@ -1,0 +1,8 @@
+# hopmap instant exactly equals a future event's slot (inclusive apply)
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 aa
+hopmap 300 0300000000000000000f
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0

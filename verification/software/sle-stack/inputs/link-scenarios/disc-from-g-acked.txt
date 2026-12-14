@@ -1,0 +1,6 @@
+# G-initiated disconnect, acked by the peer -> DOWN with our reason
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+disc 5
+tx 1000000000 0
+rx ok 1 0 1 0 3 -
+tx 1000000000 0

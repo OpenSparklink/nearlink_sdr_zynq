@@ -1,0 +1,19 @@
+[package]
+name = "sle-codec-ffi"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["staticlib"]
+doctest = false
+
+[dependencies]
+libc = { version = "0.2", default-features = false }
+sle-controller = { path = "../controller" }
+sle-host = { path = "../host" }
+sle-application = { path = "../application" }
+sle-crypto = { path = "../common" }

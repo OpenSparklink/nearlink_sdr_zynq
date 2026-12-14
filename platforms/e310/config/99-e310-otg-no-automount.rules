@@ -1,0 +1,4 @@
+# Keep an E310 board's OTG configuration disk out of desktop automount.
+# Matches both the USB mass-storage disk and its partition; USB network is unaffected.
+# Replace <E310_USB_SERIAL> with your board's USB serial number before installing to /etc/udev/rules.d/.
+SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_SERIAL_SHORT}=="<E310_USB_SERIAL>", ENV{UDISKS_IGNORE}="1"

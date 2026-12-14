@@ -1,0 +1,122 @@
+--- a/drivers/iio/adc/ad9361.c
++++ b/drivers/iio/adc/ad9361.c
+@@ -4513,7 +4513,8 @@
+-static int ad9361_fastlock_load(struct ad9361_rf_phy *phy, bool tx,
+-				u32 profile, u8 *values)
+-{
+-	struct ad9361_rf_phy_state *st = phy->state;
+-	u32 offs = 0;
+-	int i, ret = 0;
+-	u8 buf[4];
++/* One SPI message per profile, serialized by phy->lock. Each command still
++ * has its own chip select and observes the controller's RX completion delay.
++ */
++struct ad9361_profile_io {
++	struct spi_transfer xfer[2 * RX_FAST_LOCK_CONFIG_WORD_NUM];
++	u8 frame[2 * RX_FAST_LOCK_CONFIG_WORD_NUM][6];
++	u8 rx[RX_FAST_LOCK_CONFIG_WORD_NUM][3];
++};
+@@ -4521,2 +4522,17 @@
+-	dev_dbg(&phy->spi->dev, "%s: %s Profile %d:",
+-		__func__, tx ? "TX" : "RX", profile);
++static u8 *
++ad9361_profile_command(struct ad9361_profile_io *io, unsigned int i, u16 reg, u8 len, u8 *rx)
++{
++	struct spi_transfer *t = &io->xfer[i];
++	u8 *buf = io->frame[i];
++	u16 cmd = (rx ? AD_READ : AD_WRITE) | AD_CNT(len) | AD_ADDR(reg);
++
++	put_unaligned_be16(cmd, buf);
++	*t = (struct spi_transfer){
++	        .tx_buf = buf,
++	        .rx_buf = rx,
++	        .len = len + 2,
++	        .cs_change = 1,
++	        .cs_change_delay = {.value = 1, .unit = SPI_DELAY_UNIT_USECS},
++	};
++	return buf + 2;
++}
+@@ -4524,2 +4540,9 @@
+-	if (tx)
+-		offs = REG_TX_FAST_LOCK_SETUP - REG_RX_FAST_LOCK_SETUP;
++static int ad9361_fastlock_load(struct ad9361_rf_phy *phy, bool tx, u32 profile, u8 *values)
++{
++	struct ad9361_rf_phy_state *st = phy->state;
++	struct ad9361_profile_io *io = phy->profile_io;
++	u32 offs = tx ? REG_TX_FAST_LOCK_SETUP - REG_RX_FAST_LOCK_SETUP : 0;
++	u16 ctrl = REG_RX_FAST_LOCK_PROGRAM_CTRL + offs;
++	u8 enable = RX_FAST_LOCK_PROGRAM_WRITE | RX_FAST_LOCK_PROGRAM_CLOCK_ENABLE;
++	u8 *buf;
++	int i, ret;
+@@ -4526,0 +4550,3 @@
++	if (profile >= ARRAY_SIZE(st->fastlock.entry[tx]))
++		return -EINVAL;
++	buf = ad9361_profile_command(io, 0, REG_RX_FAST_LOCK_PROGRAM_DATA + offs, 2, NULL);
+@@ -4529,2 +4554,0 @@
+-	ad9361_spi_writem(phy->spi, REG_RX_FAST_LOCK_PROGRAM_DATA + offs, buf, 2);
+-
+@@ -4532 +4556,2 @@
+-		buf[0] = RX_FAST_LOCK_PROGRAM_WRITE | RX_FAST_LOCK_PROGRAM_CLOCK_ENABLE;
++		buf = ad9361_profile_command(io, i, ctrl, 4, NULL);
++		buf[0] = enable;
+@@ -4536 +4560,0 @@
+-		ad9361_spi_writem(phy->spi, REG_RX_FAST_LOCK_PROGRAM_CTRL + offs, buf, 4);
+@@ -4538,5 +4562,8 @@
+-
+-	ad9361_spi_write(phy->spi, REG_RX_FAST_LOCK_PROGRAM_CTRL + offs,
+-			 RX_FAST_LOCK_PROGRAM_WRITE | RX_FAST_LOCK_PROGRAM_CLOCK_ENABLE);
+-	ad9361_spi_write(phy->spi, REG_RX_FAST_LOCK_PROGRAM_CTRL + offs, 0);
+-
++	*ad9361_profile_command(io, i, ctrl, 1, NULL) = enable;
++	*ad9361_profile_command(io, i + 1, ctrl, 1, NULL) = 0;
++	io->xfer[i + 1].cs_change = 0;
++	ret = spi_sync_transfer(phy->spi, io->xfer, i + 2);
++	if (ret) {
++		ad9361_spi_write(phy->spi, ctrl, 0);
++		return ret;
++	}
+@@ -4546,2 +4573 @@
+-
+-	return ret;
++	return 0;
+@@ -4715,4 +4741,5 @@
+-	int i;
+-
+-	dev_dbg(&phy->spi->dev, "%s: %s Profile %d:",
+-		__func__, tx ? "TX" : "RX", profile);
++	struct ad9361_profile_io *io = phy->profile_io;
++	u32 offs = tx ? REG_TX_FAST_LOCK_SETUP - REG_RX_FAST_LOCK_SETUP : 0;
++	u16 addr = REG_RX_FAST_LOCK_PROGRAM_ADDR + offs;
++	u16 data = REG_RX_FAST_LOCK_PROGRAM_READ + offs;
++	int i, ret;
+@@ -4719,0 +4747,12 @@
++	if (profile >= ARRAY_SIZE(phy->state->fastlock.entry[tx]))
++		return -EINVAL;
++	for (i = 0; i < RX_FAST_LOCK_CONFIG_WORD_NUM; i++) {
++		*ad9361_profile_command(io, 2 * i, addr, 1, NULL) =
++		        RX_FAST_LOCK_PROFILE_ADDR(profile) | RX_FAST_LOCK_PROFILE_WORD(i);
++		/* Clock the read byte in the same transfer as the 16-bit header. */
++		*ad9361_profile_command(io, 2 * i + 1, data, 1, io->rx[i]) = 0;
++	}
++	io->xfer[2 * i - 1].cs_change = 0;
++	ret = spi_sync_transfer(phy->spi, io->xfer, 2 * i);
++	if (ret)
++		return ret;
+@@ -4721,3 +4760 @@
+-		values[i] = ad9361_fastlock_readval(phy->spi, tx, profile, i);
+-
+-
++		values[i] = io->rx[i][2];
+@@ -7570,0 +7608,4 @@
++		if (ret) {
++			mutex_unlock(&phy->lock);
++			return ret;
++		}
+@@ -9541,0 +9583,3 @@
++	phy->profile_io = devm_kzalloc(&spi->dev, sizeof(*phy->profile_io), GFP_KERNEL);
++	if (!phy->profile_io)
++		return -ENOMEM;
+--- a/drivers/iio/adc/ad9361.h
++++ b/drivers/iio/adc/ad9361.h
+@@ -133,0 +134 @@
++	struct ad9361_profile_io *profile_io;

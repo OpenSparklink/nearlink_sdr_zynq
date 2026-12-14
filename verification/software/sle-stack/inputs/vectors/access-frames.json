@@ -1,0 +1,61 @@
+{
+ "sha256": "c3f14959c7e3aa76fbd9e301327d72f65e78308a5ebb10c935cc48b07d260077",
+ "decoder": "resample_poly(25,192)+FM hard bits+sle_frame_reference.decode_frame",
+ "frames": [
+  {
+   "t_s": 0.923193,
+   "freq_mhz": 2424,
+   "seed": 77,
+   "crc12": true,
+   "crc24": true,
+   "broadcast_type": 3,
+   "packet_type": 0,
+   "length": 12,
+   "payload_hex": "090001020304050603220000"
+  },
+  {
+   "t_s": 0.954444,
+   "freq_mhz": 2424,
+   "seed": 77,
+   "crc12": true,
+   "crc24": true,
+   "broadcast_type": 3,
+   "packet_type": 0,
+   "length": 12,
+   "payload_hex": "09000102030405060b220000"
+  },
+  {
+   "t_s": 0.956594,
+   "freq_mhz": 2414,
+   "seed": 11,
+   "crc12": true,
+   "crc24": true,
+   "broadcast_type": 3,
+   "packet_type": 1,
+   "length": 25,
+   "payload_hex": "11000102030405060007c409ff6a180402ff06010201020200"
+  },
+  {
+   "t_s": 0.959091,
+   "freq_mhz": 2414,
+   "seed": 11,
+   "crc12": true,
+   "crc24": true,
+   "broadcast_type": 1,
+   "packet_type": 4,
+   "length": 84,
+   "payload_hex": "1500eeef339b8d5c010203040506013c8c48df003e2500640064007d000000010102030405060800002075a26675a26600ffff3f19326e4c00e46e4c00e40000fc01feffbfffffffffffff3f0306ffcd816a4318"
+  },
+  {
+   "t_s": 0.962844,
+   "freq_mhz": 2414,
+   "seed": 11,
+   "crc12": true,
+   "crc24": true,
+   "broadcast_type": 3,
+   "packet_type": 5,
+   "length": 24,
+   "payload_hex": "1100010203040506040e01eeef339b8d5c40ffcc816a4318"
+  }
+ ]
+}

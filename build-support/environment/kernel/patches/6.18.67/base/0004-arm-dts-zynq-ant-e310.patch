@@ -1,0 +1,435 @@
+Subject: [PATCH] ARM: dts: xilinx: describe the MicroPhase ANTSDR E310 (ant)
+
+Port the MicroPhase ant v0.39 board to the upstream PS device tree.
+Use the ADI transceiver binding and match the 4.5.c DMAC and VCXO
+instances in the paired FPGA project. Keep the U-Boot mode fixup paths.
+
+diff --git a/arch/arm/boot/dts/xilinx/Makefile b/arch/arm/boot/dts/xilinx/Makefile
+index 9233e53..69d1e96 100644
+--- a/arch/arm/boot/dts/xilinx/Makefile
++++ b/arch/arm/boot/dts/xilinx/Makefile
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0
+ dtb-$(CONFIG_ARCH_ZYNQ) += \
++	zynq-ant.dtb \
+ 	zynq-cc108.dtb \
+ 	zynq-ebaz4205.dtb \
+ 	zynq-microzed.dtb \
+diff --git a/arch/arm/boot/dts/xilinx/zynq-ant.dts b/arch/arm/boot/dts/xilinx/zynq-ant.dts
+new file mode 100644
+index 0000000..d72dba5
+--- /dev/null
++++ b/arch/arm/boot/dts/xilinx/zynq-ant.dts
+@@ -0,0 +1,412 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MicroPhase ANTSDR E310, TARGET=ant (Zynq-7020)
++ * Based on zynq-ant.dts and zynq-ant.dtsi from antsdr-fw-patch.
++ * Copyright (C) 2016-2019, 2021 MicroPhase Inc.
++ */
++
++/dts-v1/;
++#include "zynq-7000.dtsi"
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++#define AD9361_EXT_BAND_CTL_SHORTHANDS
++#include <dt-bindings/iio/adc/adi,ad9361.h>
++
++/ {
++	/* Firmware compares this string verbatim when applying mode fixups. */
++	model = "Analog Devices ANTSDR Rev.C (Z7020/AD9363)";
++	compatible = "microphase,antsdr-e310", "xlnx,zynq-7000";
++
++	aliases {
++		ethernet0 = &gem0;
++		serial0 = &uart1;
++		mmc0 = &sdhci0;
++		spi0 = &spi0;
++		spi1 = &qspi;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	memory@0 {
++		device_type = "memory";
++		reg = <0x0 0x40000000>;
++	};
++
++	/* /clocks/clock@0 is also a U-Boot fixup target. */
++	clocks {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		ad936x_clkin: clock@0 {
++			compatible = "adjustable-clock";
++			reg = <0>;
++			#clock-cells = <0>;
++			clock-frequency = <40000000>;
++			clock-accuracy = <200000>; /* ppb */
++			clock-output-names = "ad9364_ext_refclk";
++		};
++	};
++
++	usb_phy0: usb-phy {
++		compatible = "usb-nop-xceiv";
++		#phy-cells = <0>;
++		reset-gpios = <&gpio0 47 GPIO_ACTIVE_LOW>;
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led-0 {
++			label = "led0:green";
++			gpios = <&gpio0 15 GPIO_ACTIVE_HIGH>;
++			linux,default-trigger = "heartbeat";
++		};
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		button {
++			interrupt-parent = <&gpio0>;
++			interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
++			label = "Button";
++			linux,code = <BTN_MISC>;
++		};
++	};
++
++	/* The matching ant bitstream must already be loaded at boot. */
++	fpga-axi {
++		compatible = "simple-bus";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		interrupt-parent = <&intc>;
++		ranges;
++
++		mp5660@43c00000 {
++			compatible = "microphase,ad5660";
++			reg = <0x43c00000 0x1000>;
++		};
++
++		cf-ad9361-lpc@79020000 {
++			compatible = "adi,axi-ad9361-6.00.a";
++			/* Converter tuning also accesses the DDS at +0x4000. */
++			reg = <0x79020000 0x6000>;
++			dmas = <&rx_dma 0>;
++			dma-names = "rx";
++			spibus-connected = <&ad936x_phy>;
++			adi,axi-decimation-core-available;
++		};
++
++		cf-ad9361-dds-core-lpc@79024000 {
++			compatible = "adi,axi-ad9361-dds-6.00.a";
++			reg = <0x79024000 0x1000>;
++			clocks = <&ad936x_phy 13>; /* TX_SAMPL_CLK */
++			clock-names = "sampl_clk";
++			dmas = <&tx_dma 0>;
++			dma-names = "tx";
++			adi,axi-interpolation-core-available;
++			adi,axi-dds-default-scale = <0>;
++		};
++
++		/* AXI-DMAC 4.5.c discovers the bus widths and types in hardware. */
++		rx_dma: dma-controller@7c400000 {
++			compatible = "adi,axi-dmac-1.00.a";
++			reg = <0x7c400000 0x10000>;
++			#dma-cells = <1>;
++			interrupts = <0 57 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&clkc 15>;
++		};
++
++		tx_dma: dma-controller@7c420000 {
++			compatible = "adi,axi-dmac-1.00.a";
++			reg = <0x7c420000 0x10000>;
++			#dma-cells = <1>;
++			interrupts = <0 56 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&clkc 15>;
++		};
++	};
++};
++
++&clkc {
++	ps-clk-frequency = <33333333>;
++	/* FCLK0 drives AXI, FCLK1 drives the AD9361 delay reference. */
++	fclk-enable = <0x3>;
++};
++
++&uart1 {
++	status = "okay";
++};
++
++&sdhci0 {
++	bus-width = <4>;
++	broken-cd;
++	disable-wp;
++	status = "okay";
++};
++
++&watchdog0 {
++	reset-on-timeout;
++	status = "okay";
++};
++
++&gem0 {
++	phy-mode = "rgmii-id";
++	phy-handle = <&phy0>;
++	status = "okay";
++
++	phy0: ethernet-phy@0 {
++		compatible = "ethernet-phy-ieee802.3-c22";
++		reg = <0>;
++		reset-gpios = <&gpio0 46 GPIO_ACTIVE_LOW>;
++	};
++};
++
++&usb0 {
++	dr_mode = "otg";
++	phys = <&usb_phy0>;
++	phy-names = "usb-phy";
++	status = "okay";
++};
++
++&qspi {
++	num-cs = <1>;
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-tx-bus-width = <1>;
++		spi-rx-bus-width = <4>;
++		spi-max-frequency = <50000000>;
++
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "qspi-fsbl-uboot";
++				reg = <0x0 0x100000>;
++			};
++
++			partition@100000 {
++				label = "qspi-uboot-env";
++				reg = <0x100000 0x20000>;
++			};
++
++			partition@120000 {
++				label = "qspi-nvmfs";
++				reg = <0x120000 0xe0000>;
++			};
++
++			partition@200000 {
++				label = "qspi-linux";
++				reg = <0x200000 0x1e00000>;
++			};
++		};
++	};
++};
++
++&adc {
++	xlnx,channels {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		channel@0 {
++			reg = <0>;
++		};
++	};
++};
++
++&spi0 {
++	status = "okay";
++
++	ad936x_phy: ad9361-phy@0 {
++		compatible = "adi,ad9363a";
++		reg = <0>;
++		#clock-cells = <1>;
++		spi-cpha;
++		spi-max-frequency = <10000000>;
++		clocks = <&ad936x_clkin>;
++		clock-names = "ad9364_ext_refclk";
++		clock-output-names = "rx_sampl_clk", "tx_sampl_clk";
++
++		/* U-Boot removes this and selects the AD9364 DDS for 1R1T. */
++		adi,2rx-2tx-mode-enable;
++
++		adi,pp-tx-swap-enable;
++		adi,pp-rx-swap-enable;
++		adi,rx-frame-pulse-mode-enable;
++
++		adi,xo-disable-use-ext-refclk-enable;
++
++		adi,full-port-enable;
++		adi,digital-interface-tune-fir-disable;
++
++		adi,digital-interface-tune-skip-mode = <0>;
++		adi,tx-fb-clock-delay = <0>;
++		adi,tx-data-delay = <9>;
++		adi,swap-ports-enable;
++
++		adi,frequency-division-duplex-mode-enable;
++
++		adi,rx-rf-port-input-select = <0>;
++		adi,rx-rf-port-input-select-lock-enable;
++
++		adi,tx-rf-port-input-select = <0>;
++		adi,tx-rf-port-input-select-lock-enable;
++
++		adi,tx-attenuation-mdB = <10000>;
++		adi,tx-lo-powerdown-managed-enable;
++
++		adi,rf-rx-bandwidth-hz = <18000000>;
++		adi,rf-tx-bandwidth-hz = <18000000>;
++		adi,rx-synthesizer-frequency-hz = /bits/ 64 <2400000000>;
++		adi,tx-synthesizer-frequency-hz = /bits/ 64 <2450000000>;
++
++		adi,rx-path-clock-frequencies = <983040000 245760000 122880000 61440000 30720000 30720000>;
++
++		adi,tx-path-clock-frequencies = <983040000 122880000 122880000 61440000 30720000 30720000>;
++
++		adi,gc-rx1-mode = <2>;
++		adi,gc-rx2-mode = <2>;
++		adi,gc-adc-ovr-sample-size = <4>;
++		adi,gc-adc-small-overload-thresh = <47>;
++		adi,gc-adc-large-overload-thresh = <58>;
++		adi,gc-lmt-overload-high-thresh = <800>;
++		adi,gc-lmt-overload-low-thresh = <704>;
++		adi,gc-dec-pow-measurement-duration = <8192>;
++		adi,gc-low-power-thresh = <24>;
++
++		adi,mgc-inc-gain-step = <2>;
++		adi,mgc-dec-gain-step = <2>;
++
++		adi,mgc-split-table-ctrl-inp-gain-mode = <0>;
++
++		adi,agc-attack-delay-extra-margin-us = <1>;
++		adi,agc-outer-thresh-high = <5>;
++		adi,agc-outer-thresh-high-dec-steps = <2>;
++		adi,agc-inner-thresh-high = <10>; /* Also sets AGC_LOCK_LEVEL. */
++		adi,agc-inner-thresh-high-dec-steps = <1>;
++		adi,agc-inner-thresh-low = <12>;
++		adi,agc-inner-thresh-low-inc-steps = <1>;
++		adi,agc-outer-thresh-low = <18>;
++		adi,agc-outer-thresh-low-inc-steps = <2>;
++
++		adi,agc-adc-small-overload-exceed-counter = <10>;
++		adi,agc-adc-large-overload-exceed-counter = <10>;
++		adi,agc-adc-large-overload-inc-steps = <2>;
++		adi,agc-lmt-overload-large-exceed-counter = <10>;
++		adi,agc-lmt-overload-small-exceed-counter = <10>;
++		adi,agc-lmt-overload-large-inc-steps = <2>;
++
++		adi,agc-gain-update-interval-us = <1000>;
++
++		adi,fagc-dec-pow-measurement-duration = <64>;
++		adi,fagc-lp-thresh-increment-steps = <1>;
++		adi,fagc-lp-thresh-increment-time = <5>;
++
++		adi,fagc-energy-lost-stronger-sig-gain-lock-exit-cnt = <8>;
++		adi,fagc-final-overrange-count = <3>;
++		adi,fagc-gain-index-type-after-exit-rx-mode = <0>;
++		adi,fagc-lmt-final-settling-steps = <1>;
++		adi,fagc-lock-level-gain-increase-upper-limit = <5>;
++		adi,fagc-lock-level-lmt-gain-increase-enable;
++
++		adi,fagc-lpf-final-settling-steps = <1>;
++		adi,fagc-optimized-gain-offset = <5>;
++		adi,fagc-power-measurement-duration-in-state5 = <64>;
++		adi,fagc-rst-gla-engergy-lost-goto-optim-gain-enable;
++		adi,fagc-rst-gla-engergy-lost-sig-thresh-below-ll = <10>;
++		adi,fagc-rst-gla-engergy-lost-sig-thresh-exceeded-enable;
++		adi,fagc-rst-gla-if-en-agc-pulled-high-mode = <0>;
++		adi,fagc-rst-gla-large-adc-overload-enable;
++		adi,fagc-rst-gla-large-lmt-overload-enable;
++		adi,fagc-rst-gla-stronger-sig-thresh-above-ll = <10>;
++		adi,fagc-rst-gla-stronger-sig-thresh-exceeded-enable;
++		adi,fagc-state-wait-time-ns = <260>;
++		adi,fagc-use-last-lock-level-for-set-gain-enable;
++
++		adi,rssi-restart-mode = <3>;
++		adi,rssi-delay = <1>;
++		adi,rssi-wait = <1>;
++		adi,rssi-duration = <1000>;
++
++		adi,ctrl-outs-index = <0>;
++		adi,ctrl-outs-enable-mask = <0xFF>;
++
++		adi,temp-sense-measurement-interval-ms = <1000>;
++		adi,temp-sense-offset-signed = <0xCE>;
++		adi,temp-sense-periodic-measurement-enable;
++
++		adi,aux-dac-manual-mode-enable;
++
++		adi,aux-dac1-default-value-mV = <0>;
++		adi,aux-dac1-rx-delay-us = <0>;
++		adi,aux-dac1-tx-delay-us = <0>;
++
++		adi,aux-dac2-default-value-mV = <0>;
++		adi,aux-dac2-rx-delay-us = <0>;
++		adi,aux-dac2-tx-delay-us = <0>;
++
++		en-agc-gpios = <&gpio0 66 0>;
++		/* ADI reset sequence drives logical 0, then 1. */
++		reset-gpios = <&gpio0 67 GPIO_ACTIVE_HIGH>;
++		adi,band-ctl-0-gpios = <&gpio0 86 0>;
++		adi,band-ctl-1-gpios = <&gpio0 87 0>;
++		adi,band-ctl-2-gpios = <&gpio0 88 0>;
++		adi,band-ctl-3-gpios = <&gpio0 89 0>;
++		adi,band-ctl-4-gpios = <&gpio0 90 0>;
++		adi,band-ctl-5-gpios = <&gpio0 91 0>;
++		adi,band-ctl-6-gpios = <&gpio0 92 0>;
++		adi,band-ctl-7-gpios = <&gpio0 93 0>;
++
++		ad9361_rx_ant_port_a: ad9361_rx_ant_port_a {
++			adi,rx-rf-port-input-select = <0>;
++		};
++
++		ad9361_rx_ant_port_b: ad9361_rx_ant_port_b {
++			adi,rx-rf-port-input-select = <1>;
++		};
++
++		ad9361_tx_ant_port_a: ad9361_tx_ant_port_a {
++			adi,tx-rf-port-input-select = <0>;
++		};
++
++		ad9361_tx_ant_port_b: ad9361_tx_ant_port_b {
++			adi,tx-rf-port-input-select = <1>;
++		};
++
++		adi_rx_band_setting_0 {
++			adi,lo-freq-min = /bits/ 64 <0>;
++			adi,lo-freq-max = /bits/ 64 <3000000000>;
++			adi,gpio-settings = <0 1 _ _ 0 1 _ _>;
++			adi,band-ctl-post = <&ad9361_rx_ant_port_b 0>;
++		};
++
++		adi_rx_band_setting_1 {
++			adi,lo-freq-min = /bits/ 64 <3000000000>;
++			adi,lo-freq-max = /bits/ 64 <6000000000>;
++			adi,gpio-settings = <1 0 _ _ 1 0 _ _>;
++			adi,band-ctl-post = <&ad9361_rx_ant_port_a 0>;
++		};
++
++		adi_tx_band_setting_0 {
++			adi,lo-freq-min = /bits/ 64 <0>;
++			adi,lo-freq-max = /bits/ 64 <3000000000>;
++			adi,gpio-settings = <_ _ 0 1 _ _ 0 1>;
++			adi,band-ctl-post = <&ad9361_tx_ant_port_b 0>;
++		};
++
++		adi_tx_band_setting_1 {
++			adi,lo-freq-min = /bits/ 64 <3000000000>;
++			adi,lo-freq-max = /bits/ 64 <6000000000>;
++
++			adi,gpio-settings = <_ _ 1 0 _ _ 1 0>;
++			adi,band-ctl-post = <&ad9361_tx_ant_port_a 0>;
++		};
++	};
++};

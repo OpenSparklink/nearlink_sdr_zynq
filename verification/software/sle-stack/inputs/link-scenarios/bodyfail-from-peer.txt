@@ -1,0 +1,6 @@
+# peer's reply header parses but its body CRC24 fails -> BADBODY
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 5566
+tx 1000000000 0
+rx bodyfail 0 0 0 0 3 4
+tx 1000000000 0

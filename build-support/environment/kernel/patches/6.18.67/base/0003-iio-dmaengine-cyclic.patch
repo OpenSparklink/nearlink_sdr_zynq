@@ -1,0 +1,74 @@
+Subject: [PATCH 3/6] iio: dmaengine: handle contiguous cyclic output DMA-BUF
+
+diff --git a/drivers/iio/buffer/industrialio-buffer-dmaengine.c b/drivers/iio/buffer/industrialio-buffer-dmaengine.c
+index 9af6171..ead095b 100644
+--- a/drivers/iio/buffer/industrialio-buffer-dmaengine.c
++++ b/drivers/iio/buffer/industrialio-buffer-dmaengine.c
+@@ -81,7 +81,13 @@ static int iio_dmaengine_buffer_submit_block(struct iio_dma_buffer_queue *queue,
+ 	else
+ 		dma_dir = DMA_MEM_TO_DEV;
+ 
+-	if (block->sg_table) {
++	if (block->cyclic) {
++		/* A cyclic descriptor remains active until buffer disable. */
++		desc = dmaengine_prep_dma_cyclic(dmaengine_buffer->chan,
++						 sg_dma_address(block->sg_table->sgl),
++						 block->bytes_used, block->bytes_used,
++						 dma_dir, 0);
++	} else if (block->sg_table) {
+ 		/*
+ 		 * Only the first sgt->nents entries carry a valid
+ 		 * sg_dma_address()/sg_dma_len() pair as mapping the table may
+@@ -130,8 +136,10 @@ static int iio_dmaengine_buffer_submit_block(struct iio_dma_buffer_queue *queue,
+ 	if (!desc)
+ 		return -ENOMEM;
+ 
+-	desc->callback_result = iio_dmaengine_buffer_block_done;
+-	desc->callback_param = block;
++	if (!block->cyclic) {
++		desc->callback_result = iio_dmaengine_buffer_block_done;
++		desc->callback_param = block;
++	}
+ 
+ 	cookie = dmaengine_submit(desc);
+ 	if (dma_submit_error(cookie))
+@@ -164,6 +172,30 @@ static void iio_dmaengine_buffer_release(struct iio_buffer *buf)
+ 	kfree(dmaengine_buffer);
+ }
+ 
++static int iio_dmaengine_enqueue(struct iio_buffer *buffer,
++				 struct iio_dma_buffer_block *block,
++				 struct dma_fence *fence,
++				 struct sg_table *sgt, size_t size, bool cyclic)
++{
++	struct dmaengine_buffer *dma = iio_buffer_to_dmaengine_buffer(buffer);
++
++	/* Validate before handing ownership of the fence to the queue.
++	 * prep_dma_cyclic takes one contiguous DMA mapping, not an SG list.
++	 */
++	if (cyclic) {
++		if (buffer->direction != IIO_BUFFER_DIRECTION_OUT ||
++		    !dma_has_cap(DMA_CYCLIC, dma->chan->device->cap_mask) ||
++		    !dma->chan->device->device_prep_dma_cyclic)
++			return -EOPNOTSUPP;
++		if (!size || size > dma->max_size || sgt->nents != 1 ||
++		    size > sg_dma_len(sgt->sgl) || !IS_ALIGNED(size, dma->align) ||
++		    !IS_ALIGNED(sg_dma_address(sgt->sgl), dma->align))
++			return -EINVAL;
++	}
++
++	return iio_dma_buffer_enqueue_dmabuf(buffer, block, fence, sgt, size, cyclic);
++}
++
+ static const struct iio_buffer_access_funcs iio_dmaengine_buffer_ops = {
+ 	.read = iio_dma_buffer_read,
+ 	.write = iio_dma_buffer_write,
+@@ -176,7 +208,7 @@ static const struct iio_buffer_access_funcs iio_dmaengine_buffer_ops = {
+ 	.space_available = iio_dma_buffer_usage,
+ 	.release = iio_dmaengine_buffer_release,
+ 
+-	.enqueue_dmabuf = iio_dma_buffer_enqueue_dmabuf,
++	.enqueue_dmabuf = iio_dmaengine_enqueue,
+ 	.attach_dmabuf = iio_dma_buffer_attach_dmabuf,
+ 	.detach_dmabuf = iio_dma_buffer_detach_dmabuf,
+ 

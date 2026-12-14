@@ -1,0 +1,8 @@
+# peer NESN equals our current tx_sn -> no ack, we keep retransmitting
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 0f0f0f
+tx 1000000000 0
+rx ok 1 0 0 0 0 -
+tx 1000000000 0
+rx ok 1 0 0 0 0 -
+tx 1000000000 0

@@ -1,0 +1,133 @@
+--- a/drivers/iio/adc/ad9361.c
++++ b/drivers/iio/adc/ad9361.c
+@@ -4517,2 +4517,5 @@
+-	struct spi_transfer xfer[2 * RX_FAST_LOCK_CONFIG_WORD_NUM];
+-	u8 frame[2 * RX_FAST_LOCK_CONFIG_WORD_NUM][6];
++	struct spi_message load, save;
++	struct spi_transfer writes[RX_FAST_LOCK_CONFIG_WORD_NUM + 2];
++	struct spi_transfer reads[2 * RX_FAST_LOCK_CONFIG_WORD_NUM];
++	u8 write_cmd[RX_FAST_LOCK_CONFIG_WORD_NUM + 2][6];
++	u8 read_cmd[2 * RX_FAST_LOCK_CONFIG_WORD_NUM][3];
+@@ -4522,2 +4525 @@
+-static u8 *
+-ad9361_profile_command(struct ad9361_profile_io *io, unsigned int i, u16 reg, u8 len, u8 *rx)
++static void ad9361_profile_command(struct spi_transfer *t, u8 *buf, u8 len, u8 *rx)
+@@ -4525,5 +4526,0 @@
+-	struct spi_transfer *t = &io->xfer[i];
+-	u8 *buf = io->frame[i];
+-	u16 cmd = (rx ? AD_READ : AD_WRITE) | AD_CNT(len) | AD_ADDR(reg);
+-
+-	put_unaligned_be16(cmd, buf);
+@@ -4531,5 +4528,5 @@
+-	        .tx_buf = buf,
+-	        .rx_buf = rx,
+-	        .len = len + 2,
+-	        .cs_change = 1,
+-	        .cs_change_delay = {.value = 1, .unit = SPI_DELAY_UNIT_USECS},
++		.tx_buf = buf,
++		.rx_buf = rx,
++		.len = len + 2,
++		.cs_change = 1,
++		.cs_change_delay = { .value = 1, .unit = SPI_DELAY_UNIT_USECS },
+@@ -4537 +4534,25 @@
+-	return buf + 2;
++}
++
++/* Only command bytes change under phy->lock after message optimization. */
++static int ad9361_profile_init(struct spi_device *spi, struct ad9361_profile_io *io)
++{
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < ARRAY_SIZE(io->writes); i++) {
++		u8 len = i == 0 ? 2 : (i < RX_FAST_LOCK_CONFIG_WORD_NUM ? 4 : 1);
++
++		ad9361_profile_command(&io->writes[i], io->write_cmd[i], len, NULL);
++	}
++	io->writes[i - 1].cs_change = 0;
++	spi_message_init_with_transfers(&io->load, io->writes, ARRAY_SIZE(io->writes));
++	ret = devm_spi_optimize_message(&spi->dev, spi, &io->load);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < ARRAY_SIZE(io->reads); i++)
++		ad9361_profile_command(&io->reads[i], io->read_cmd[i], 1,
++				       i & 1 ? io->rx[i / 2] : NULL);
++	io->reads[i - 1].cs_change = 0;
++	spi_message_init_with_transfers(&io->save, io->reads, ARRAY_SIZE(io->reads));
++	return devm_spi_optimize_message(&spi->dev, spi, &io->save);
+@@ -4552,3 +4573,4 @@
+-	buf = ad9361_profile_command(io, 0, REG_RX_FAST_LOCK_PROGRAM_DATA + offs, 2, NULL);
+-	buf[0] = values[0];
+-	buf[1] = RX_FAST_LOCK_PROFILE_ADDR(profile) | RX_FAST_LOCK_PROFILE_WORD(0);
++	buf = io->write_cmd[0];
++	put_unaligned_be16(AD_WRITE | AD_CNT(2) | AD_ADDR(REG_RX_FAST_LOCK_PROGRAM_DATA + offs), buf);
++	buf[2] = values[0];
++	buf[3] = RX_FAST_LOCK_PROFILE_ADDR(profile) | RX_FAST_LOCK_PROFILE_WORD(0);
+@@ -4556,10 +4578,12 @@
+-		buf = ad9361_profile_command(io, i, ctrl, 4, NULL);
+-		buf[0] = enable;
+-		buf[1] = 0;
+-		buf[2] = values[i];
+-		buf[3] = RX_FAST_LOCK_PROFILE_ADDR(profile) | RX_FAST_LOCK_PROFILE_WORD(i);
+-	}
+-	*ad9361_profile_command(io, i, ctrl, 1, NULL) = enable;
+-	*ad9361_profile_command(io, i + 1, ctrl, 1, NULL) = 0;
+-	io->xfer[i + 1].cs_change = 0;
+-	ret = spi_sync_transfer(phy->spi, io->xfer, i + 2);
++		buf = io->write_cmd[i];
++		put_unaligned_be16(AD_WRITE | AD_CNT(4) | AD_ADDR(ctrl), buf);
++		buf[2] = enable;
++		buf[3] = 0;
++		buf[4] = values[i];
++		buf[5] = RX_FAST_LOCK_PROFILE_ADDR(profile) | RX_FAST_LOCK_PROFILE_WORD(i);
++	}
++	put_unaligned_be16(AD_WRITE | AD_CNT(1) | AD_ADDR(ctrl), io->write_cmd[i]);
++	io->write_cmd[i][2] = enable;
++	put_unaligned_be16(AD_WRITE | AD_CNT(1) | AD_ADDR(ctrl), io->write_cmd[i + 1]);
++	io->write_cmd[i + 1][2] = 0;
++	ret = spi_sync(phy->spi, &io->load);
+@@ -4750,2 +4774,3 @@
+-		*ad9361_profile_command(io, 2 * i, addr, 1, NULL) =
+-		        RX_FAST_LOCK_PROFILE_ADDR(profile) | RX_FAST_LOCK_PROFILE_WORD(i);
++		put_unaligned_be16(AD_WRITE | AD_CNT(1) | AD_ADDR(addr), io->read_cmd[2 * i]);
++		io->read_cmd[2 * i][2] = RX_FAST_LOCK_PROFILE_ADDR(profile) |
++					 RX_FAST_LOCK_PROFILE_WORD(i);
+@@ -4753 +4778,2 @@
+-		*ad9361_profile_command(io, 2 * i + 1, data, 1, io->rx[i]) = 0;
++		put_unaligned_be16(AD_READ | AD_CNT(1) | AD_ADDR(data), io->read_cmd[2 * i + 1]);
++		io->read_cmd[2 * i + 1][2] = 0;
+@@ -4755,2 +4781 @@
+-	io->xfer[2 * i - 1].cs_change = 0;
+-	ret = spi_sync_transfer(phy->spi, io->xfer, 2 * i);
++	ret = spi_sync(phy->spi, &io->save);
+@@ -9585,0 +9611,3 @@
++	ret = ad9361_profile_init(spi, phy->profile_io);
++	if (ret)
++		return dev_err_probe(&spi->dev, ret, "Fastlock SPI message setup failed\n");
+--- a/drivers/spi/spi-cadence.c
++++ b/drivers/spi/spi-cadence.c
+@@ -14,0 +15 @@
++#include <linux/iopoll.h>
+@@ -539,0 +541,21 @@
++
++	/* A prepared Fastlock command fits in the host FIFO. Check TXOW
++	 * with IRQs still masked, then use the same RX drain as the ISR.
++	 * If it isn't ready, let the ordinary IRQ finish this transfer.
++	 */
++	if (!spi_controller_is_target(ctlr) && ctlr->cur_msg->pre_optimized &&
++	    xspi->n_bytes == 1 && transfer->len <= 6 && !xspi->tx_bytes &&
++	    xspi->speed_hz >= 4000000) {
++		u32 status;
++
++		if (!readl_relaxed_poll_timeout(xspi->regs + CDNS_SPI_ISR, status,
++						status & CDNS_SPI_IXR_DEFAULT, 0, 8)) {
++			cdns_spi_write(xspi, CDNS_SPI_ISR, status);
++			if (status & CDNS_SPI_IXR_MODF)
++				return -EIO;
++			/* AR65885: RX_NEMPTY cannot be used for this fence. */
++			udelay(10);
++			cdns_spi_process_fifo(ctlr, xspi, 0, xspi->rx_bytes);
++			return 0;
++		}
++	}

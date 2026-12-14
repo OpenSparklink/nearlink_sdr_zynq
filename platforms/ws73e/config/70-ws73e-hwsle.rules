@@ -1,0 +1,1 @@
+SUBSYSTEM=="misc", KERNEL=="hwsle[0-9]*", DRIVERS=="ws73e", GROUP="hwsle", MODE="0660"

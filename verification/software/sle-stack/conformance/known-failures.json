@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "meaning": "XFAIL preserves an observed defect; it is not standard conformance PASS. Removal requires reviewed repair.",
+  "suites": {
+    "ssap": {
+      "case_args": [
+        "--case"
+      ],
+      "cases": {
+        "SSAP-EXCHANGE-MTU-ONLY": {
+          "expected": "PASS"
+        },
+        "SSAP-EXCHANGE-MTU-VERSION": {
+          "expected": "PASS"
+        },
+        "SSAP-EXCHANGE-TRUNCATED-VERSION": {
+          "expected": "PASS"
+        },
+        "SSAP-WRITE-SUCCESS-ECHO-COLLISION": {
+          "expected": "PASS"
+        },
+        "SSAP-WRITE-SUCCESS-ECHO-CONTROL": {
+          "expected": "PASS"
+        },
+        "SSAP-WRITE-ERROR-LIST": {
+          "expected": "PASS"
+        },
+        "SSAP-READ-MULTI-FAILURE-THEN-SUCCESS": {
+          "expected": "PASS"
+        },
+        "SSAP-READ-MULTI-SUCCESS": {
+          "expected": "PASS"
+        },
+        "SSAP-READ-MULTI-TRUNCATED-VALUE": {
+          "expected": "PASS"
+        },
+        "SSAP-READ-SINGLE-FAILURE-RAW": {
+          "expected": "PASS"
+        }
+      }
+    },
+    "link": {
+      "case_args": [],
+      "cases": {
+        "LINK-STANDARD-WORD-STD-U0-ENC": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-WORD-STD-U0-DEC": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-WORD-STD-U1-ENC": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-WORD-STD-U1-DEC": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-LIST-SINGLE-PARSE": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-LIST-SINGLE-BUILD": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-LIST-TWO-NOID-PARSE": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-LIST-TWO-NOID-BUILD": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-LIST-MIXED-ID-PARSE": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-LIST-MIXED-ID-BUILD": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-LIST-TWO-ID-PARSE": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-LIST-TWO-ID-BUILD": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-LIST-SHORT-ID-CONTROL": {
+          "expected": "PASS"
+        },
+        "LINK-STANDARD-LIST-SMALL-CAP-CONTROL": {
+          "expected": "PASS"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+# once DOWN, every subsequent tx just reprints DOWN with the same reason
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+disc 3
+tx 1000000000 0
+rx ok 1 0 1 0 3 -
+tx 1000000000 0
+tx 1000000000 0
+push 3 aa
+tx 1000000000 0

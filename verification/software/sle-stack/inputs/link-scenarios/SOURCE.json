@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "purpose": "Link-layer scenarios read by link-xcheck (cross_check_link.py reads *.txt).",
+  "files": [
+    {
+      "path": "ack-on-bad-body-flow-retry.txt",
+      "sha256": "f8f2d5a3a932471a2425e59d31fecd07c87ee4ff0c5145a64d586e0ebac01a09",
+      "bytes": 276
+    },
+    {
+      "path": "basic-data-exchange-acks.txt",
+      "sha256": "d4e533e21ca97407abc3f92c88d0aebd0003bf463a6e387492c8ee5a30bef0e8",
+      "bytes": 244
+    },
+    {
+      "path": "bodyfail-from-peer.txt",
+      "sha256": "01d527b0220a86e42414a8a52e304780f47de2a0215822d3d2358cd0a14df81f",
+      "bytes": 193
+    },
+    {
+      "path": "disc-from-g-acked.txt",
+      "sha256": "7961c3bb5b25ac2b48b473bbb1249cee6214cf766af78ff8be8a369074d77146",
+      "bytes": 185
+    },
+    {
+      "path": "disc-received-from-peer.txt",
+      "sha256": "cc6c91c766b1320777fda9929a7dd23dd16884d0121883a26140fbbca60afffa",
+      "bytes": 259
+    },
+    {
+      "path": "duplicate-data.txt",
+      "sha256": "191043a0329fd09bea5740ae8ecacdd56d45a5ca6164b0b94146b5a76a633a3b",
+      "bytes": 199
+    },
+    {
+      "path": "hdrfail.txt",
+      "sha256": "1860e1b127f7f9d2aaa65bb885fe7870ee1c3cf2df538d08a414b798593766ae",
+      "bytes": 181
+    },
+    {
+      "path": "hopmap-disables-many-channels-remap.txt",
+      "sha256": "57da094dd0a8eafe89965b9d05156b450fd15ca0ca8d7141d44043b577a5505c",
+      "bytes": 318
+    },
+    {
+      "path": "hopmap-second-pending-err.txt",
+      "sha256": "bcc67d8b2153e96f978a404c3d24e6709d8191b1ea763b2ded6efed78005e193",
+      "bytes": 185
+    },
+    {
+      "path": "hopmap-update-at-event-slot.txt",
+      "sha256": "62f49ff9fd681ab73134db040674ee7d7e56853698bb53568fa3338a8c377326",
+      "bytes": 238
+    },
+    {
+      "path": "hopmap-update-between-event-slots.txt",
+      "sha256": "c541b03207d51519ebc6ede3a5a5cb60d970f2da74ddf19c44b1e8e17e05b60c",
+      "bytes": 296
+    },
+    {
+      "path": "hopmap-update-while-skipping.txt",
+      "sha256": "fcdd5dab06ef65e981fd4b4ebdaa4185d1849cfb823b654648e4f5f1102001f9",
+      "bytes": 319
+    },
+    {
+      "path": "late-tx-skips-events.txt",
+      "sha256": "5e724bc259262aef62c25a9289b4efe7dcc863baccb7bc0b8020e353fdcfda36",
+      "bytes": 223
+    },
+    {
+      "path": "lost-reply-retransmit.txt",
+      "sha256": "b79879f30c1e168fd362e8b54ad7434129df2a04259768608dc0638eb318c407",
+      "bytes": 209
+    },
+    {
+      "path": "param-update-ref-already-passed-err.txt",
+      "sha256": "80156b236e519fcce50b09444de6e93e2af86bdf72a3232b6c6c4a499367669d",
+      "bytes": 218
+    },
+    {
+      "path": "param-update-ref-not-event-slot-err.txt",
+      "sha256": "4cce47fd273e468b1ea38b4fe7c483d112114c87c8c00a522d512a0cdaafd130",
+      "bytes": 163
+    },
+    {
+      "path": "param-update-same-slot-length.txt",
+      "sha256": "dedbfeb8bf4506bb1f5025f21a215d7977bae4ce26a146cdb620c7c600ec980c",
+      "bytes": 297
+    },
+    {
+      "path": "param-update-sched-slot-change.txt",
+      "sha256": "6d3b4dcacb1589cea1147c8f2cf5ff7ff29d785dcea1bbccd2f6cf2821becc91",
+      "bytes": 294
+    },
+    {
+      "path": "pending-map-and-param-after-skip.txt",
+      "sha256": "bcc887adeec3910bf5206979b71eeea747dc944cb6a5e69a3c43d4f6f928e621",
+      "bytes": 331
+    },
+    {
+      "path": "queue-priority-control-before-data.txt",
+      "sha256": "d378a3a27b215dbbf48223ac69a78364be41ea3fae809856fa96387f97816d8c",
+      "bytes": 411
+    },
+    {
+      "path": "slot-counter-wrap.txt",
+      "sha256": "9b0c6832399bea760ce10945f52e767d258c6e2580037aa8a5f6207febcc4798",
+      "bytes": 372
+    },
+    {
+      "path": "stale-ack-no-effect.txt",
+      "sha256": "a42986576baaa17f66d6e1f8e52a4a103b70df6ed2bcdd181250451570772e7e",
+      "bytes": 229
+    },
+    {
+      "path": "supervision-timeout.txt",
+      "sha256": "3e16a5649fe2af1e362af271868d7cdcc0824ccdc6d6521de44893c771e61d63",
+      "bytes": 390
+    },
+    {
+      "path": "tx-after-down.txt",
+      "sha256": "c788da9b2218c391421d8ec1a86f6cda9e0e3af6292d9c7f06c67c957b469f1e",
+      "bytes": 232
+    }
+  ]
+}

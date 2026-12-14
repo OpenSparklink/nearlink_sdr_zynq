@@ -1,0 +1,113 @@
+{
+  "profiles": {
+    "host": [
+      "mbedtls",
+      "zlib"
+    ],
+    "arm": [
+      "mbedtls",
+      "zlib",
+      "arm-gnu-toolchain"
+    ],
+    "fpga": [
+      "aes8",
+      "adi-hdl"
+    ],
+    "kernel": [
+      "mbedtls",
+      "zlib",
+      "arm-gnu-toolchain",
+      "linux"
+    ],
+    "ws63": [
+      "ws63"
+    ],
+    "all": [
+      "mbedtls",
+      "zlib",
+      "arm-gnu-toolchain",
+      "aes8",
+      "adi-hdl",
+      "linux",
+      "ws63"
+    ]
+  },
+  "dependencies": {
+    "mbedtls": {
+      "target": "third-party/mbedtls-3.6.7",
+      "archive": "mbedtls-3.6.7.tar.bz2",
+      "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/v3.6.7/mbedtls-3.6.7.tar.bz2",
+      "archive_sha256": null,
+      "files_sha256": {
+        "include/mbedtls/build_info.h": "4bb715278f3199298220b930514ace4f461ed0e9ff27b656d6e2616a1ca3287f",
+        "library/aes.c": "f30e6b7139527b41c32f68cc5430ceafa213e7fdf7a39bf4981f6a20cd0e77a1",
+        "library/cipher.c": "e9e81deb2e31bfed80278428959b0a115de4cd454a13ecffb913748fd9937eff",
+        "library/cipher_wrap.c": "fb742e7fd4e2c7a8dbf67206e554ec20095a2f6cab3f4d38d1cc846466fea673",
+        "library/cmac.c": "62b3ae25e4e63f9ad75db1d6bcc03bc98cc44e05315adce421975fe59d80be94",
+        "library/ccm.c": "14fcba1014fb21c5ebf65bb1fa7b58f67848de99cab8aa1e5b836c7bf3708ace",
+        "library/bignum.c": "8aead491e4f7756e4e112e4731cb74f43b3fd736d08e5009443436b7c15f431d",
+        "library/bignum_core.c": "0881aacce52499184aa33641c24ca6075bf533b31f61c5358923a655490bcfa6",
+        "library/constant_time.c": "1a573edd420fece73f996b70cdf6bb58a05a468e434a6ac0c562df592048d3c6",
+        "library/ecp.c": "9f2385f20e34df5e469eed28337738c28fdf99925a10492646c1a767bab465e6",
+        "library/ecp_curves.c": "db2d2c08fd5b7a28d9a082cdce1af6c266bafd5dfbdee0f162183a07fa0bfe86",
+        "library/ecdh.c": "4c0bd59f3746f3366abe647771f3ea4bf750201969225789969dbadd0b0234bc",
+        "library/platform_util.c": "83051fddcd37171831ff5706613dc3d336b2e53c42e6515f2f14ac0f8aa649f1"
+      }
+    },
+    "zlib": {
+      "target": "toolchains/zlib-1.3.2/archives/zlib-1.3.2.tar.gz",
+      "archive": "zlib-1.3.2.tar.gz",
+      "url": "https://zlib.net/zlib-1.3.2.tar.gz",
+      "archive_sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"
+    },
+    "arm-gnu-toolchain": {
+      "target": "toolchains/arm-gnu-toolchain-14.2.rel1-{arch}-arm-none-linux-gnueabihf",
+      "archive": "arm-gnu-toolchain-14.2.rel1-{arch}-arm-none-linux-gnueabihf.tar.xz",
+      "url": "https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-{arch}-arm-none-linux-gnueabihf.tar.xz",
+      "archive_sha256": null,
+      "toolchain_manifest": "14.2.rel1-{arch}-arm-none-linux-gnueabihf-manifest.txt"
+    },
+    "aes8": {
+      "target": "third-party/aes8",
+      "source": "build-support/fpga/sec/aes8-source.json",
+      "archive": "aes8-695dc8e8e9b4.tar.gz",
+      "archive_sha256": "41b0620b82de5d436770246ef78b2bcfd76408cc628b17b59dbf8cd81d1ede55"
+    },
+    "adi-hdl": {
+      "target": "sources/hdl-fixed-1978df29-v038/hdl-ant-derived",
+      "archive": "adi-hdl-1978df2985ce.tar.gz",
+      "url": "https://codeload.github.com/analogdevicesinc/hdl/tar.gz/1978df2985ce230f3a50b717accd7066609866ec",
+      "archive_sha256": "3bdfcf9888781e0191b8b7927cc1068ebb6df0de61bb8d4c190f5b7a0598fe69",
+      "patch": {
+        "archive": "antsdr-fw-patch-dc4de8295601.tar.gz",
+        "url": "https://codeload.github.com/MicroPhase/antsdr-fw-patch/tar.gz/dc4de8295601b846e513a50d3bab512be2f9e34f",
+        "archive_sha256": "3d75b6b1203d0a8e9823db3395af1589c8abf419e8a7298fdf61e526535d898e",
+        "file": "patch/0001-add-ant-hdl-support-bump-to-v0.38.patch"
+      },
+      "baseline": "build-support/fpga/pl_io/reset/baseline-sha256.json",
+      "tree_sha256": "1d98e5e33b929f2afb58e549cd812d0a429b54cdd4ae8b10eb1a9239013a6f10"
+    },
+    "linux": {
+      "target": "sources/linux-6.18.67/linux-ant",
+      "archive": "linux-6.18.67.tar.xz",
+      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.67.tar.xz",
+      "archive_sha256": null,
+      "patches": "build-support/environment/kernel/patches/6.18.67/base",
+      "files_sha256": {
+        "Makefile": "4a0497e1e4cc3facbfdbe6ab4696cad579a8678321e899668abe15c42c12af6f",
+        "drivers/iio/adc/cf_axi_adc_core.c": "c0ed0d386672108162c2503fbad9e418f0fa402f881cd6d21a08115881b0a9db",
+        "drivers/iio/adc/ad9361.c": "5abdc0b85843cbfb031b02b55ce230252c3e0d22292fb03b4da8039ef1e25003",
+        "drivers/iio/buffer/industrialio-buffer-dmaengine.c": "d839d3858120038dd846da5e71a308a62e27e548ef57f739e124728c9e34ffc8",
+        "arch/arm/boot/dts/xilinx/zynq-ant.dts": "fd2e3ee522306678804095b7dcc8cbebec28950194bdc7951ad8cd50f267529b",
+        "arch/arm/configs/zynq_ant_defconfig": "218dc09733d5b992ad33761356e10a0e1090e87a35dda8247233ad468137bfef",
+        "arch/arm/mach-zynq/slcr.c": "44329a0423f9d78c55ccf04bb8b4dfabdf4fd5ca1bb5c159ec302d37adc8e67e"
+      }
+    },
+    "ws63": {
+      "target": "sdk/ws63-1.10.108-e5358b13",
+      "url": "https://gitcode.com/HiSpark/fbb_ws63.git",
+      "tag": "1.10.108",
+      "commit": "e5358b133247ba4b04a0dd717a08a8ec2957d821"
+    }
+  }
+}

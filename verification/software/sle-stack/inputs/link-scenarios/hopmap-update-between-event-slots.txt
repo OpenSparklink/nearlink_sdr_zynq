@@ -1,0 +1,9 @@
+# hopmap instant strictly between two event slots -> applies at the
+# first event slot at/after it, not at the nearer earlier one
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 aa
+hopmap 305 0300000000000000000f
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0
+tx 1000000000 0

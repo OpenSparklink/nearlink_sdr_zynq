@@ -1,0 +1,10 @@
+# Jump over an instant with both update types queued, then refuse a second update.
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+hopmap 150 06000000000000000000
+param 300 169 382 130 264 7 508 2 1
+param 400 100 50 125 0 0 508 4 0
+tx 1000000000 0
+rx ok 1 0 1 1 2 -
+tx 1025000000 1000
+rx ok 1 0 0 1 3 -
+tx 1037500000 0

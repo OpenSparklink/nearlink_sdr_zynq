@@ -1,0 +1,9 @@
+# plain data exchange with acks, both directions deliver data
+init 1000000000 0 100 4 abcdef feffbfffffffffffff3f 508 125
+push 3 010203
+push 3 040506
+tx 1000000000 0
+rx ok 0 1 0 0 3 aabbcc
+tx 1000000000 0
+rx ok 0 0 1 0 3 ddeeff
+tx 1000000000 0
