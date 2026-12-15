@@ -32,8 +32,8 @@ if {[catch {start_gui} e]} {
   foreach {view pattern} {
     pl_io-transport {NAME =~ */sle_pl_io_rx_control || NAME =~ */axi_ad9361 || NAME =~ */pl_io_actual_mask}
     pl_io-epoch {NAME =~ */sle_pl_io_rx_control/inst/i_epoch || NAME =~ */sle_pl_io_rx_control/inst}
-    phy-rx-front {NAME =~ */sle_pl_io_rx_control/inst/i_phy_rx/front || NAME =~ */sle_pl_io_rx_control/inst/i_phy_rx/tracked.front}
-    phy-rx-queue {NAME =~ */sle_pl_io_rx_control/inst/i_phy_rx || NAME =~ */sle_pl_io_rx_control/inst/i_phy_queue}
+    phy-rx-front {NAME =~ */sle_pl_io_rx_control/inst/i_phy_datapath/i_phy_rx/front || NAME =~ */sle_pl_io_rx_control/inst/i_phy_datapath/i_phy_rx/tracked.front}
+    phy-rx-queue {NAME =~ */sle_pl_io_rx_control/inst/i_phy_datapath/i_phy_rx || NAME =~ */sle_pl_io_rx_control/inst/i_phy_queue}
     retained-io {NAME =~ */sle_io_transport/inst || NAME =~ */sle_pl_io_rx_control/inst/i_phy_queue}
     secure-prepare {NAME =~ */sle_io_transport/inst/sec_tx_binding.binding}
     secure-transmit {NAME =~ */sle_io_transport/inst/transmitter}

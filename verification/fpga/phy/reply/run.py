@@ -18,6 +18,7 @@ def main():
             RTL / "sle_phy_rx_publish_arbiter.v",
             RTL / "sle_phy_rx_group_aggregate.v",
             RTL / "sle_phy_frame_rx.v",
+            RTL / "sle_phy_reply_tx_history.v",
             RTL / "sle_phy_reply_exec.v",
             HERE / "tb_reply_exec.sv",
         ]

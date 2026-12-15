@@ -293,12 +293,6 @@ module sle_io_transport #(
     output wire [16:0] dac_index
 );
 
-  // The board build supplies a constant module. Standalone simulations use zero.
-  wire [255:0] build_id;
-  if (USE_BUILD_ID) begin : board_identity
-    sle_io_build_id installed (.value(build_id));
-  end else assign build_id = 0;
-
   localparam [31:0] CONTEXT_MAGIC=32'h32434c53, FRAME_MAGIC=32'h32464c53,
     EVENT_MAGIC=32'h32454c53, CONTROL_MAGIC=32'h324b4c53, SECURITY_MAGIC=32'h32534c53;
   function mod_le32(input [31:0] a, b);
@@ -313,11 +307,7 @@ module sle_io_transport #(
   localparam SECURITY_ENABLED = SEC_SUBSYSTEM;
   localparam TIMED_PHY = TIMED_PHY_ENABLE && SEC_SUBSYSTEM && FT2_LINK && MULTIRATE_LINK && MULTIRATE_RX &&
       RX_RESERVATIONS && RX_LMAC && TX_LMAC;
-  localparam [31:0] SLIO_CAP_SEC_SUBSYSTEM = 32'h00040000;
-  localparam [31:0] SLIO_CAP_IRQ = 32'h00100000;
-  localparam [31:0] SLIO_CAP_DMA_OBJECTS = 32'h00000002;
-  localparam [13:0] SLIO_REG_IRQ_MASK = 14'h058, SLIO_REG_IRQ_PENDING = 14'h05c,
-      SLIO_REG_IRQ = 14'h078, SLIO_REG_IRQ_CLEAR = 14'h07c;
+  localparam [13:0] SLIO_REG_IRQ_MASK = 14'h058, SLIO_REG_IRQ_CLEAR = 14'h07c;
   // AW and W may arrive in either order. One outstanding read and write.
   reg aw_valid, w_valid;
   reg [13:0] aw;
@@ -393,7 +383,6 @@ module sle_io_transport #(
   wire control = descriptor[0] == CONTROL_MAGIC;
   wire dma_enable, dma_quiet, dma_drained, dma_axi_error, dma_cq_irq_ready, dma_mmio_error;
   wire dma_mmio_write = word_write && aw >= 14'h600 && aw <= 14'h62c;
-  wire dma_mmio_read = s_axi_araddr >= 14'h600 && s_axi_araddr <= 14'h62c;
   wire [31:0] dma_mmio_rdata;
   wire dma_stage_write;
   wire [9:0] dma_stage_addr;
@@ -418,8 +407,7 @@ module sle_io_transport #(
   wire busy_port = state != IDLE;
   wire mode_lmac = RX_LMAC && mode >= 4;
   wire mode_bidir = TX_LMAC && mode == 5;
-  (* ram_style="block" *) reg [31:0] response[0:511];
-  reg [31:0] response_q;
+  wire [31:0] response_q;
   reg extended_frame;
   reg [10:0] byte_index;
   wire [9:0] stage_addr=(state==HEADER_READ) ? {6'd0,word_index} :
@@ -432,55 +420,12 @@ module sle_io_transport #(
       .raddr(stage_addr),
       .rdata(staging_q)
   );
-  always @(posedge s_axi_aclk)
-    if (dma_response_read)
-      response_q <= response[dma_response_addr[8:0]];
-
-  // Immutable request toggle returns one coherent source-clock snapshot.
-  reg snap_request, snap_ack;
-  (* ASYNC_REG="TRUE" *) reg [1:0] snap_req_sync, snap_ack_sync, epoch_sync, quiet_sync;
-  reg [63:0] snap_now, snap_epoch, snap_base;
-  reg [31:0] snap_relative;
-  reg [15:0] snap_drops;
-  reg [ 3:0] snap_flags;
-  (* keep = "true" *) reg [63:0] snap_now_cpu, snap_epoch_cpu, snap_base_cpu;
-  (* keep = "true" *) reg [31:0] snap_relative_cpu;
-  (* keep = "true" *) reg [15:0] snap_drops_cpu;
-  (* keep = "true" *) reg [3:0] snap_flags_cpu;
-  (* max_fanout = 64 *) wire capture_time = state == TIME_WAIT && snap_ack_sync[1] == snap_request;
-  always @(posedge s_axi_aclk) begin
-    // The observer exports the absolute pair counter and its low 32 bits.
-    // STOP's clock-fault fallback uses zero until the first TIME capture.
-    if (!s_axi_aresetn) snap_now_cpu[31:0] <= 0;
-    else if (capture_time) snap_now_cpu[31:0] <= snap_now[31:0];
-    if (capture_time) begin
-      snap_now_cpu[63:32] <= snap_now[63:32];
-      snap_epoch_cpu <= snap_epoch;
-      snap_base_cpu <= snap_base;
-      snap_relative_cpu <= snap_relative;
-      snap_drops_cpu <= snap_drops;
-      snap_flags_cpu <= snap_flags;
-    end
-  end
-  reg source_quiet;
-  always @(posedge l_clk or negedge source_resetn)
-    if (!source_resetn) begin
-      snap_req_sync <= 0;
-      snap_ack <= 0;
-    end else begin
-      snap_req_sync <= {snap_req_sync[0], snap_request};
-      if (snap_req_sync[1] != snap_ack) snap_ack <= snap_req_sync[1];
-    end
-  (* max_fanout = 64 *) wire capture_time_src = snap_req_sync[1] != snap_ack;
-  always @(posedge l_clk)
-    if (capture_time_src) begin
-      snap_now <= now_src;
-      snap_base <= base_src;
-      snap_epoch <= epoch_src;
-      snap_relative <= now32_src;
-      snap_drops <= rx_capacity_drops_src;
-      snap_flags <= {(&now_src), epoch_valid_src, 1'b0, sample_valid_src};
-    end
+  reg snap_request, source_quiet;
+  (* ASYNC_REG="TRUE" *) reg [1:0] epoch_sync, quiet_sync;
+  wire capture_time;
+  wire [63:0] snap_now_cpu, snap_epoch_cpu, snap_base_cpu;
+  wire [31:0] snap_relative_cpu, time_word, time_read_data;
+  wire [3:0] snap_flags_cpu;
 
   // Public slot configuration is independent of the retained execution banks.
   reg [7:0] context_valid, owner_slots;
@@ -588,7 +533,7 @@ module sle_io_transport #(
   // The queue owns the switch edge. Only live binding fields must
   // follow it immediately. Retire the mailbox and restore TX metadata
   // from a registered acceptance while the producer remains fenced.
-  reg switch_accepted;
+  reg  switch_accepted;
   always @(posedge l_clk) switch_accepted <= source_resetn && rx_switch_accept_queue;
   wire same_slot_apply = transfer_pending && target_captured && same_slot &&
       rx_switch_idle_queue && !switch_accepted;
@@ -686,7 +631,7 @@ module sle_io_transport #(
   assign rx_switch_idle_queue = transfer_closed && rx_groups_drained_src && !cancel_switch_src;
   assign rx_switch_request_queue=transfer_pending && target_captured && !same_slot && rx_switch_idle_queue;
   reg [1:0] slot_frame, slot_acked, slot_released, needs_retire;
-  reg [1:0] frame_valid, sealed_banks;
+  wire [1:0] frame_valid;
   reg event_live, event_terminal, event_released;
   wire tx_quiet;
   wire receipts_retired;
@@ -889,12 +834,11 @@ module sle_io_transport #(
         owner_epoch[15:0] == rx_event_epoch_queue[15:0];
   assign rx_lmac_before_end_src = before_event_end;
 
-
   reg [2:0] action;
   reg [15:0] event_tag, event_epoch;
   reg [31:0] event_base, win_open, win_last, event_end, target_time, accepted;
-  (* keep = "true" *)reg [31:0] prepared_at;
-  reg [31:0] prepare_limit;
+  wire [31:0] prepared_at;
+  reg  [31:0] prepare_limit;
   (* use_dsp="yes" *) wire [31:0] open_relative,last_relative,end_relative,target_relative,guarded_submit_sum,prepare_deadline,prepare_slack;
   assign open_relative = descriptor[4] - snap_base_cpu[31:0];
   assign last_relative = descriptor[5] - snap_base_cpu[31:0];
@@ -911,64 +855,15 @@ module sle_io_transport #(
   reg [6:0] event_options;
   reg primary_bank, lookahead, loading_event, second_bank;
   reg load_bank;
-  reg [15:0] bank_tag[0:1];
-  reg [19:0] bank_info[0:1];
-  reg [10:0] bank_len[0:1], bank_wire_len[0:1];
-  reg [1:0] bank_secure;
-  reg [1:0] bank_security_start;
-  reg [2:0] bank_flags[0:1];
-  reg [6:0] bank_seed[0:1];
-  reg [1:0] bank_nesn, bank_sn;
-  reg [31:0] bank_generation[0:1];
-  reg [12:0] mirror_cursor;
-  reg mirror_wiping, mirror_all;
-  reg [1:0] physical_valid;
-  reg [2:0] physical_slot[0:1];
-  reg [15:0] physical_tag[0:1];
-  reg [31:0] physical_generation[0:1];
-  reg [6:0] physical_seed[0:1];
-  wire event_whitening;
-  wire physical_hit = physical_valid[load_bank] && (!RESIDENT ||
-       (physical_slot[load_bank]==active_slot && physical_tag[load_bank]==bank_tag[load_bank] &&
-        physical_generation[load_bank]==bank_generation[load_bank] &&
-        (event_whitening || physical_seed[load_bank]==tx_seed)));
-  wire [195:0] frame_record, restored_frames;
-  reg [7:0] frame_initialized;
-  wire save_frames = RESIDENT && schedule_bind && transfer_ready && !active_slot_onehot[target];
-  for (genvar b = 0; b < 2; b = b + 1) begin : pack_frame
-    assign frame_record[98*b+:98] = {
-      bank_security_start[b],
-      frame_valid[b],
-      sealed_banks[b],
-      bank_tag[b],
-      bank_len[b],
-      bank_info[b],
-      bank_flags[b],
-      bank_secure[b],
-      bank_seed[b],
-      bank_sn[b],
-      bank_nesn[b],
-      bank_generation[b],
-      active_slot
-    };
-  end
-  if (RESIDENT) begin : frame_directory
-    (* ram_style="block" *) reg [195:0] rows[0:CONTEXT_COUNT-1];
-    reg [195:0] incoming;
-    wire clear_row = mirror_wiping && mirror_cursor[9:0] == 0;
-    wire [2:0] write_slot = clear_row ? mirror_cursor[12:10] : active_slot;
-    always @(posedge s_axi_aclk) begin
-      if (clear_row || save_frames) rows[write_slot] <= clear_row ? 196'd0 : frame_record;
-      if (save_frames && !clear_row) incoming <= rows[target];
-      if (!s_axi_aresetn || !bound || stop_config_clear) frame_initialized <= 0;
-      else if (security_revoke) frame_initialized[erase_target] <= 0;
-      else if (save_frames) frame_initialized[active_slot] <= 1;
-    end
-    assign restored_frames = frame_initialized[target] ? incoming : 196'd0;
-  end else assign restored_frames = 0;
-  wire [10:0] plain_length = bank_len[load_bank];
-  wire secure_offer = SECURITY_ENABLED && bank_secure[load_bank];
-  wire [10:0] length = bank_wire_len[load_bank];
+  wire [15:0] bank_tag[0:1];
+  wire [31:0] load_generation;
+  wire [19:0] tx_info;
+  wire [10:0] plain_length, length;
+  wire [7:0] payload_byte;
+  wire [6:0] load_seed;
+  wire mirror_wiping, event_whitening, reload_needed, secure_offer;
+  wire connected, empty_frame, load_crc32, prepared_nesn;
+  wire generation_mismatch, long_resident;
   localparam SEAL_READ = 44, SEAL_SEND = 45, SEAL_WAIT = 46, CIPHER_READ = 47, CIPHER_CAPTURE = 48;
   wire secure_offer_ready, secure_offer_done, secure_offer_failed, secure_offer_sn, secure_offer_nesn;
   wire secure_offer_fire = state == FRAME_OFFER && !stop_inhibit && secure_offer &&
@@ -976,46 +871,8 @@ module sle_io_transport #(
   wire sec_byte_ready, sec_read_ready, sec_read_valid;
   wire [7:0] sec_read_data;
   wire byte_ready;
-  reg [31:0] cipher_word;
-  wire [7:0] cipher_byte = cipher_word[byte_index[1:0]*8+:8];
-  wire connected = bank_flags[load_bank][0], empty_frame = bank_flags[load_bank][2];
-  wire [19:0] raw_info = bank_info[load_bank];
-  // White seed belongs to EVENT rather than FRAME. Retain the two immutable
-  // payloads so preparation can be repeated with a new channel seed.
-  (* ram_style="block" *) reg [31:0] payload[0:(RESIDENT ? 1024*CONTEXT_COUNT : 1024)-1];
-  reg [31:0] payload_q;
-
-  always @(posedge s_axi_aclk) begin
-    if (!s_axi_aresetn || (RESIDENT && session_destroy)) begin
-      mirror_wiping <= RESIDENT;
-      mirror_all <= 1;
-      mirror_cursor <= 0;
-    end else if (security_revoke) begin
-      mirror_cursor <= {erase_target, 10'd0};
-      mirror_wiping <= 1;
-      mirror_all <= 0;
-    end else if (mirror_wiping) begin
-      mirror_cursor <= mirror_cursor + 1'b1;
-      if (mirror_all ? &mirror_cursor : &mirror_cursor[9:0]) mirror_wiping <= 0;
-    end
-  end
-  wire [12:0] payload_addr = {RESIDENT ? active_slot : 3'd0, load_bank, byte_index[10:2]};
-  wire payload_store = state == PAYLOAD_SEND && byte_ready && !loading_event &&
-      (secure_offer ? (&byte_index[1:0] || byte_index + 1'b1 == length) : byte_index[1:0] == 0);
-  wire [12:0] payload_write_addr = mirror_wiping ? mirror_cursor : payload_addr;
-  always @(posedge s_axi_aclk) begin
-    if (mirror_wiping || payload_store)
-      payload[payload_write_addr] <= mirror_wiping ? 32'd0 : secure_offer ? cipher_word : staging_q;
-    payload_q <= mirror_wiping ? 0 : payload[payload_addr];
-  end
-  wire [31:0] payload_data = loading_event ? payload_q : staging_q;
   wire tx_owner_ready, tx_owner_done, tx_owner_failed, offered_sn, offered_nesn;
   wire [1:0] tx_held;
-  // The last transmitted plaintext start may still await its peer ACK when
-  // the RX key is installed. Its already sealed wire representation is retained.
-  assign held_security_start =
-      (frame_valid == 2'b01 && tx_held[0] && bank_security_start[0]) ||
-      (frame_valid == 2'b10 && tx_held[1] && bank_security_start[1]);
   wire security_frames_ready = !(|frame_valid) || held_security_start;
   wire current_bank, snapshot_valid, snapshot_empty;
   wire [63:0] snapshot_frame;
@@ -1029,7 +886,7 @@ module sle_io_transport #(
       .preparing_cpu(state == OWNER_PREPARE),
       .empty_cpu(empty_frame),
       .bank_cpu(load_bank),
-      .prepared_nesn_cpu(bank_nesn[load_bank]),
+      .prepared_nesn_cpu(prepared_nesn),
       .frame_cpu({48'd0, bank_tag[load_bank]}),
       .ready_cpu(tx_owner_ready),
       .done_cpu(tx_owner_done),
@@ -1073,7 +930,8 @@ module sle_io_transport #(
       .prepared_nesn_src(rx_reply_prepared_queue)
   );
 
-  reg coord_start, coord_close, freeze, keep_window;
+  wire coord_start, coord_close;
+  reg freeze, keep_window;
   wire instant_pending, instant_lock_slots, instant_ingress_fenced, instant_block_cpu, instant_first_event;
   wire instant_fence_src, instant_block_src, coord_binding_idle_src;
   wire fastlock_quiet, fastlock_ready, fastlock_owned, fastlock_irq_event;
@@ -1223,9 +1081,8 @@ module sle_io_transport #(
       .binding_idle_src(coord_binding_idle_src)
   );
 
-
-  reg fire_cpu, permit_cpu, cancel_tx;
-  reg  [19:0] launch_bundle;
+  wire fire_cpu, permit_cpu, cancel_tx;
+  wire [19:0] launch_bundle;
   // Keep the independent absolute time domain alive through PHY reconfiguration.
   wire [31:0] failure_anchor;
   assign rx_failure_anchor_src = {32'd0, failure_anchor};
@@ -1279,8 +1136,6 @@ module sle_io_transport #(
   // Access A1 has no connected TX candidate or SN/NESN state.
   wire access16 = bound_rate == 3 && !bound_ft1_a2_16;
   wire tx_lmac_mode = mode_bidir && !access16;
-  wire [19:0] tx_info = tx_lmac_mode ?
-      {raw_info[19:5], bank_nesn[load_bank], bank_sn[load_bank], raw_info[2:0]} : raw_info;
   // Hold each profile until l_clk acknowledges; idle reconfiguration uses
   // the same transfer as the initial BIND.
   reg [1:0] bound_rate_cpu, bound_rate_src;
@@ -1356,9 +1211,9 @@ module sle_io_transport #(
       .rx_hi32(win_last),
       .length(length),
       .lid(active_lid),
-      .seed(event_whitening ? tx_seed : bank_seed[load_bank]),
+      .seed(load_seed),
       .info(tx_info),
-      .crc32(bank_flags[load_bank][1]),
+      .crc32(load_crc32),
       .peer_crc32(event_options[2]),
       .e_bit(event_options[0]),
       .peer_nesn(event_options[1]),
@@ -1370,7 +1225,7 @@ module sle_io_transport #(
       .pre(pre),
       .comp(target_time),
       .byte_valid(state == PAYLOAD_SEND),
-      .byte_data(secure_offer && !loading_event ? cipher_byte : payload_data[byte_index[1:0]*8+:8]),
+      .byte_data(payload_byte),
       .launch_valid(launch_bundle[19] && (primary_bank == launch_bundle[18] || lookahead)),
       .launch_bank(tx_lmac_mode ? launch_bundle[18] : primary_bank),
       .launch_empty(launch_bundle[17]),
@@ -1535,148 +1390,36 @@ module sle_io_transport #(
       .rx_groups_drained(exec_rx_groups_drained)
   );
 
-
-  // Launch choice and timestamp are sampled together after reservation readiness.
-  reg launch_request, launch_ack;
-  (* ASYNC_REG="TRUE" *) reg [1:0]
-      launch_sync, launch_return, elapsed_sync, format_sync, health_sync;
-  reg [19:0] launch_source;
-  reg [31:0] prepare_source;
-  reg elapsed_source, format_toggle;
-  reg format_captured;
-  integer obs_index;
-  (* keep = "true" *) reg [1:0] final_valid_cpu;
-  (* keep = "true" *) reg final_take_cpu;
-  (* keep = "true" *) reg [71:0] final_obs_cpu[0:1];
-  (* keep = "true" *) reg [10:0] final_len_cpu[0:1];
-  // EVENT admission requires all old RX slots retired. The captured
-  // generation can serve slot commands directly once its receipts publish.
-  (* keep = "true" *) reg [31:0] final_gen_cpu[0:1];
-  (* keep = "true" *) reg [63:0] final_link_seq_cpu;
-  (* keep = "true" *) reg [3:0] final_link_bits_cpu;
-  (* keep = "true" *) reg
-      final_link_cpu, final_ack_cpu, final_secure_cpu, final_plain_duplicate_cpu;
-  (* keep = "true" *) reg [79:0] final_counters_cpu;
-  (* keep = "true" *) reg [15:0] final_ack_tag_cpu, selected_reply_id_cpu;
-  (* keep = "true" *) reg [31:0] final_first_take_cpu, final_last_take_cpu;
-  reg [15:0] selected_reply_id;
-  reg [ 1:0] final_valid;
-  reg take_since_arm, final_take;
-  reg [71:0] final_obs[0:1];
-  reg [10:0] final_len[0:1];
-  reg [31:0] final_gen[0:1];
-  reg [63:0] final_link_seq;
-  reg [3:0] final_link_bits;
-  reg final_link, final_ack;
-  reg final_secure, final_plain_duplicate;
-  reg [79:0] final_counters;
-  reg [15:0] final_ack_tag;
-  always @(posedge l_clk or negedge source_resetn)
-    if (!source_resetn) begin
-      launch_sync <= 0;
-      launch_ack <= 0;
-      format_toggle <= 0;
-    end else begin
-      launch_sync <= {launch_sync[0], launch_request};
-      if (launch_ack != launch_sync[1]) launch_ack <= launch_sync[1];
-      if (format_src) format_toggle <= !format_toggle;
-    end
-
-  always @(posedge l_clk)
-    if (!source_resetn) begin
-      take_since_arm <= 0;
-      elapsed_source <= 0;
-    end else begin
-      if (dac_take) take_since_arm <= 1;
-      else if (launch_ack != launch_sync[1]) take_since_arm <= 0;
-      elapsed_source <= mod_le32(rx_lmac_event_end_src[31:0], now32_src);
-    end
-
-  always @(posedge l_clk) begin
-    if (launch_ack != launch_sync[1]) begin
-      prepare_source <= abs_now32_src;
-      launch_source <= {
-        snapshot_valid,
-        current_bank,
-        snapshot_empty,
-        rx_lmac_expected_nesn_src ^ rx_reply_prepared_queue[current_bank],
-        snapshot_frame[15:0]
-      };
-    end
-    if (launch_ack != launch_sync[1]) selected_reply_id <= 0;
-    if (rx_reply_commit_src) selected_reply_id <= bank_tag[rx_reply_bank_src];
-    if (format_src) begin
-      final_take <= take_since_arm;
-      final_valid <= rx_observation_valid_src;
-      final_obs[0] <= {rx_observation0_src[127:88], rx_observation0_src[31:0]};
-      final_obs[1] <= {rx_observation1_src[127:88], rx_observation1_src[31:0]};
-      final_len[0] <= rx_observation_length0_src;
-      final_len[1] <= rx_observation_length1_src;
-      final_gen[0] <= rx_slot_generation0_src;
-      final_gen[1] <= rx_slot_generation1_src;
-      final_link_seq <= rx_lmac_state_src[95:32];
-      final_link_bits <= rx_lmac_state_src[3:0];
-      final_link <= rx_lmac_state_src[8];
-      final_secure <= SECURITY_ENABLED && rx_lmac_security_src[720];
-      final_plain_duplicate <= rx_lmac_state_src[10];
-      final_counters <= SECURITY_ENABLED && rx_lmac_security_src[720] ?
-          rx_lmac_state_src[175:96] : rx_lmac_counters_src;
-      final_ack <= rx_lmac_ack_valid_src;
-      final_ack_tag <= rx_lmac_acked_id_src[15:0];
-    end
-  end
+  (* ASYNC_REG="TRUE" *) reg [1:0] health_sync;
   always @(posedge s_axi_aclk or negedge s_axi_aresetn)
     if (!s_axi_aresetn) begin
-      snap_ack_sync <= 0;
       epoch_sync <= 0;
       quiet_sync <= 0;
       retire_return <= 0;
-      launch_return <= 0;
-      elapsed_sync <= 0;
-      format_sync <= 0;
       health_sync <= 0;
     end else begin
-      snap_ack_sync <= {snap_ack_sync[0], snap_ack};
       epoch_sync <= {epoch_sync[0], epoch_ready_src};
       quiet_sync <= {quiet_sync[0], source_quiet};
       retire_return <= {retire_return[0], retire_ack};
-      launch_return <= {launch_return[0], launch_ack};
-      elapsed_sync <= {elapsed_sync[0], elapsed_source};
-      format_sync <= {format_sync[0], format_toggle};
       health_sync <= {health_sync[0], coord_retire_error};
     end
 
-  // Replicate the local enable, never a synchronizer stage.
-  (* max_fanout = 64 *) wire capture_format = format_sync[1] != format_captured;
-  always @(posedge s_axi_aclk) begin
-    if (!s_axi_aresetn) format_captured <= 0;
-    else if (capture_format) begin
-      format_captured <= format_sync[1];
-      final_valid_cpu <= final_valid;
-      final_take_cpu  <= final_take;
-      for (obs_index = 0; obs_index < 2; obs_index = obs_index + 1) begin
-        final_obs_cpu[obs_index] <= final_obs[obs_index];
-        final_len_cpu[obs_index] <= final_len[obs_index];
-        final_gen_cpu[obs_index] <= final_gen[obs_index];
-      end
-      {final_link_cpu, final_link_bits_cpu, final_link_seq_cpu} <= {
-        final_link, final_link_bits, final_link_seq
-      };
-      {final_ack_cpu, final_ack_tag_cpu, final_secure_cpu, final_plain_duplicate_cpu} <= {
-        final_ack, final_ack_tag, final_secure, final_plain_duplicate
-      };
-      final_counters_cpu <= final_counters;
-      selected_reply_id_cpu <= selected_reply_id;
-      {final_first_take_cpu, final_last_take_cpu} <= {first_take32, last_take32};
-    end
-  end
+  reg start_event, cancel_event;
+  wire event_formatted, first_prepared, result_fault;
+  wire was_prepared, was_taken, was_fired;
+  wire [3:0] status;
+  wire [5:0] reason;
+  wire [1:0] final_valid_cpu;
+  wire [143:0] final_obs_cpu;
+  wire [21:0] final_len_cpu;
+  wire [31:0] final_gen_cpu[0:1];
+  wire [63:0] final_link_seq_cpu;
+  wire [3:0] final_link_bits_cpu;
+  wire final_link_cpu, final_ack_cpu, final_secure_cpu, final_plain_duplicate_cpu;
+  wire [79:0] final_counters_cpu;
+  wire [15:0] final_ack_tag_cpu, selected_reply_id_cpu;
+  wire [31:0] final_first_take_cpu, final_last_take_cpu;
 
-  localparam EV_IDLE=0,EV_RESERVE=1,EV_SNAPSHOT=2,EV_FIRE=3,EV_RUN=4,
-    EV_LISTEN=5,EV_DRAIN=6,EV_FORMAT=7,EV_CHECK_PREPARE=8;
-  reg [3:0] execution;
-  reg start_event, cancel_event, format_seen, was_prepared, was_taken, was_fired, cancelled;
-  reg [3:0] status;
-  reg [5:0] reason;
   reg stop_available, clearing;
   assign start_stop = word_write && aw == 14'h0b0 && wd_nonzero && bound && !stop_busy &&
       !stop_available;
@@ -1689,8 +1432,6 @@ module sle_io_transport #(
   reg [5:0] fault_reason;
   reg fault_seen;
   wire external_fault=bound && (owner_fault_sync[1] || !epoch_sync[1] || clock_fault_cpu || health_sync[1]);
-  wire result_fault=result_valid && !fire_cpu && execution==EV_RUN &&
-    (result_code==8 || result_code==16 || result_code==38);
   wire hw_fault = external_fault || (bound && unknown) || result_fault;
   // A classified engine result keeps its ABI status/reason even if it also quarantines.
   wire abort_event = external_fault || quarantined || (unknown && !result_valid);
@@ -1745,284 +1486,159 @@ module sle_io_transport #(
     !event_live,
     freeze
   };
-  wire event_formatted = execution == EV_FORMAT && format_captured != format_seen && coord_idle;
-  always @(posedge s_axi_aclk) begin
-    if (!s_axi_aresetn) begin
-      execution <= EV_IDLE;
-      coord_start <= 0;
-      coord_close <= 0;
-      fire_cpu <= 0;
-      permit_cpu <= 0;
-      cancel_tx <= 0;
-      launch_request <= 0;
-      format_seen <= 0;
-      was_fired <= 0;
-      status <= 0;
-      reason <= 0;
-      was_prepared <= 0;
-      was_taken <= 0;
-      cancelled <= 0;
-    end else begin
-      coord_start <= 0;
-      coord_close <= 0;
-      fire_cpu <= 0;
-      case (execution)
-        EV_IDLE:
-        if (start_event) begin
-          coord_start <= 1;
-          execution <= EV_RESERVE;
-          cancel_tx <= 0;
-          status <= 0;
-          reason <= 0;
-          was_prepared <= 0;
-          was_taken <= 0;
-          was_fired <= 0;
-          cancelled <= 0;
-        end
-        EV_RESERVE:
-        if (coord_ready || (action == 4 && coord_failed)) begin
-          launch_request <= !launch_request;
-          execution <= EV_SNAPSHOT;
-        end else if (coord_failed) begin
-          status <= 5;
-          reason <= 18;
-          execution <= EV_DRAIN;
-        end
-        EV_SNAPSHOT:
-        if (launch_request == launch_return[1]) begin
-          launch_bundle <= launch_source;
-          prepared_at <= prepare_source;
-          was_prepared <= 1;
-          execution <= EV_CHECK_PREPARE;
-        end
-        EV_CHECK_PREPARE: begin
-          if (first_preparation_late || (action != 3 && !mod_le32(
-                  prepared_at, prepare_limit
-              ))) begin
-            status <= 5;
-            reason <= 8;
-            execution <= EV_DRAIN;
-          end else execution <= action == 3 ? EV_LISTEN : EV_FIRE;
-        end
-        EV_FIRE: begin
-          permit_cpu <= 1;
-          fire_cpu   <= 1;
-          was_fired  <= 1;
-          execution  <= EV_RUN;
-        end
-        EV_RUN:
-        if (result_valid && !fire_cpu) begin
-          was_taken <= taken;
-          permit_cpu <= 0;
-          status <= result_code == 0 ? 0 : result_code == 8 ? 4 : 5;
-          reason<=result_code==0 ? 0 : result_code==9 ? 8 :
-            result_code==7 ? 22 : result_code==16 ? 24 :
-            result_code==35 ? 25 : result_code==36 ? 10 :
-            result_code==38 ? 24 : result_code==39 ? 8 : 6;
-          // Long FT2 self frames exceed the RX history limit. Once the
-          // complete reply has crossed the DAC and RX admission has ended,
-          // drain the old groups without waiting out unused peer airtime.
-          // Empty replies still need the normal calibration observation.
-          execution <= result_code == 0 && action != 4 &&
-              !(action == 2 && taken && completed_long_reply) ? EV_LISTEN : EV_DRAIN;
-        end
-        EV_LISTEN: if (elapsed_sync[1]) execution <= EV_DRAIN;
-        EV_DRAIN:
-        if (tx_quiet) begin
-          coord_close <= 1;
-          execution   <= EV_FORMAT;
-          cancel_tx   <= 0;
-          if (cancelled && was_fired) begin
-            was_taken <= taken;
-            status <= taken ? 3 : 2;
-          end
-        end
-        EV_FORMAT:
-        if (event_formatted) begin
-          if (cancelled) begin
-            was_taken <= was_fired && final_take_cpu;
-            status <= was_fired && final_take_cpu ? 3 : 2;
-            reason <= freeze ? 21 : was_fired && final_take_cpu ? 20 : 19;
-          end
-          format_seen <= format_captured;
-          execution   <= EV_IDLE;
-        end
-      endcase
-      if(execution!=EV_IDLE && execution!=EV_DRAIN && execution!=EV_FORMAT &&
-        (cancel_event || freeze || abort_event || instant_block_cpu)) begin
-        cancel_tx <= 1;
-        permit_cpu <= 0;
-        fire_cpu <= 0;
-        execution <= EV_DRAIN;
-        cancelled <= !abort_event;
-        status <= abort_event ? 4 : 2;
-        reason <= abort_event ? (clock_fault_cpu ? 22 : 24) : freeze ? 21 : 19;
-      end
-    end
-  end
+  wire preparation_late = first_preparation_late || (action != 3 && !mod_le32(
+      prepared_at, prepare_limit
+  ));
+  sle_io_event_fsm #(
+      .SECURITY_ENABLED(SECURITY_ENABLED)
+  ) events (
+      .s_axi_aclk(s_axi_aclk),
+      .s_axi_aresetn(s_axi_aresetn),
+      .l_clk(l_clk),
+      .source_resetn(source_resetn),
+      .start_event(start_event),
+      .cancel_event(cancel_event),
+      .freeze(freeze),
+      .abort_event(abort_event),
+      .instant_block_cpu(instant_block_cpu),
+      .clock_fault_cpu(clock_fault_cpu),
+      .action(action),
+      .coord_ready(coord_ready),
+      .coord_failed(coord_failed),
+      .coord_idle(coord_idle),
+      .preparation_late(preparation_late),
+      .coord_start(coord_start),
+      .coord_close(coord_close),
+      .fire_cpu(fire_cpu),
+      .permit_cpu(permit_cpu),
+      .cancel_tx(cancel_tx),
+      .tx_quiet(tx_quiet),
+      .result_valid(result_valid),
+      .taken(taken),
+      .completed_long_reply(completed_long_reply),
+      .result_code(result_code),
+      .result_fault(result_fault),
+      .first_prepared(first_prepared),
+      .dac_take(dac_take),
+      .elapsed_src(mod_le32(rx_lmac_event_end_src[31:0], now32_src)),
+      .format_src(format_src),
+      .abs_now32_src(abs_now32_src),
+      .snapshot_valid(snapshot_valid),
+      .current_bank(current_bank),
+      .snapshot_empty(snapshot_empty),
+      .rx_lmac_expected_nesn_src(rx_lmac_expected_nesn_src),
+      .rx_reply_prepared_queue(rx_reply_prepared_queue),
+      .snapshot_frame(snapshot_frame[15:0]),
+      .rx_reply_commit_src(rx_reply_commit_src),
+      .reply_tag_src(bank_tag[rx_reply_bank_src]),
+      .rx_observation_valid_src(rx_observation_valid_src),
+      .observation0_src({rx_observation0_src[127:88], rx_observation0_src[31:0]}),
+      .observation1_src({rx_observation1_src[127:88], rx_observation1_src[31:0]}),
+      .rx_observation_length0_src(rx_observation_length0_src),
+      .rx_observation_length1_src(rx_observation_length1_src),
+      .rx_slot_generation0_src(rx_slot_generation0_src),
+      .rx_slot_generation1_src(rx_slot_generation1_src),
+      .rx_lmac_state_src(rx_lmac_state_src),
+      .secure_src(rx_lmac_security_src[720]),
+      .rx_lmac_ack_valid_src(rx_lmac_ack_valid_src),
+      .rx_lmac_counters_src(rx_lmac_counters_src),
+      .ack_tag_src(rx_lmac_acked_id_src[15:0]),
+      .first_take32(first_take32),
+      .last_take32(last_take32),
+      .launch_bundle(launch_bundle),
+      .prepared_at(prepared_at),
+      .was_prepared(was_prepared),
+      .was_taken(was_taken),
+      .was_fired(was_fired),
+      .status(status),
+      .reason(reason),
+      .event_formatted(event_formatted),
+      .final_valid_cpu(final_valid_cpu),
+      .final_obs_cpu(final_obs_cpu),
+      .final_len_cpu(final_len_cpu),
+      .final_gen_cpu({final_gen_cpu[1], final_gen_cpu[0]}),
+      .final_link_seq_cpu(final_link_seq_cpu),
+      .final_link_bits_cpu(final_link_bits_cpu),
+      .final_link_cpu(final_link_cpu),
+      .final_ack_cpu(final_ack_cpu),
+      .final_secure_cpu(final_secure_cpu),
+      .final_plain_duplicate_cpu(final_plain_duplicate_cpu),
+      .final_counters_cpu(final_counters_cpu),
+      .final_ack_tag_cpu(final_ack_tag_cpu),
+      .selected_reply_id_cpu(selected_reply_id_cpu),
+      .final_first_take_cpu(final_first_take_cpu),
+      .final_last_take_cpu(final_last_take_cpu)
+  );
 
-
-  // HP1 is the sole reader. Keep the head pinned until the CQ write
-  // response and, for RX, the corresponding slot ACK are both known.
-  reg [5:0] oldest, producer, cursor;
-  reg [6:0] nonrx_count, rx_count;
+  wire [6:0] nonrx_count, rx_count;
   wire [6:0] ring_count = nonrx_count + rx_count;
-  reg [15:0] next_seq;
-  reg found_slot;
-  reg [1:0] kind, found_kind;
-  reg obs_slot, found_frame;
+  wire found_slot, found_frame;
+  wire [1:0] found_kind;
+  wire [15:0] found_event;
+  reg [1:0] kind;
+  reg obs_slot;
   reg [1:0] publish_rx;
   reg publish_event;
-  reg [2:0] ring_word;
-  reg [1:0] ctr_word;
-  wire publish_complete = SECURITY_ENABLED ? (state == PUBLISH_CTR && ctr_word == 2) :
-      (state == PUBLISH_WORD && ring_word == 7);
-
-  reg [31:0] ring_data;
-  reg [15:0] found_event;
-  // Stage the selected fields once per RX receipt, off the ring write mux.
-  reg [71:0] selected_obs;
-  reg [10:0] selected_length;
-  reg [15:0] selected_generation;
-  always @(posedge s_axi_aclk)
-    if (state == PUBLISH_FIND && kind == 1) begin
-      selected_obs <= final_obs_cpu[obs_slot];
-      selected_length <= final_len_cpu[obs_slot];
-      selected_generation <= final_gen_cpu[obs_slot][15:0];
-    end
-  wire [127:0] obs = {selected_obs[71:32], 56'd0, selected_obs[31:0]};
-  wire peer_link = !obs_slot && final_link_cpu;
-  wire peer_header = peer_link && mode_bidir;
-  wire peer_ack = peer_header && final_ack_cpu;
+  wire publish_complete, last_word, last_counter;
   wire [15:0] selected_tag=action==3 || !was_fired ? 0 :
     tx_lmac_mode && action==2 ? selected_reply_id_cpu :
     tx_lmac_mode ? launch_bundle[15:0] : bank_tag[primary_bank];
-  // Only the peer observation can carry an authenticated payload. The first
-  // duplicate after the plaintext-to-CCM handoff may still be a plain retry.
-  wire protected_peer = SECURITY_ENABLED && final_secure_cpu && kind == 1 && !obs_slot;
-  wire [2:0] mic_verdict = !protected_peer || final_plain_duplicate_cpu ? 3'd0 :
-      obs[123:116] == 8'd13 ? 3'd3 :
-      peer_link && (obs[127] || final_link_bits_cpu[3]) && obs[115:108] == 8'h22 ? 3'd2 : 3'd0;
-  always @* begin
-    ring_data = 0;
-    case (ring_word)
-      0:
-      case (kind)
-        0:
-        ring_data = {
-          was_taken, was_prepared, was_prepared, was_taken, kind, reason, status, event_tag
-        };
-        1:
-        ring_data = {
-          peer_ack,
-          peer_header,
-          peer_link,
-          obs[127],
-          kind,
-          obs[121:116],
-          1'b0,
-          obs[126:124],
-          event_tag
-        };
-        default: ring_data = {4'd0, kind, fault_reason, 4'd4, 16'd0};
-      endcase
-      1: ring_data = kind == 0 ? accepted : kind == 1 ? obs[31:0] : 0;
-      2: ring_data = kind == 0 ? (was_prepared ? prepared_at : 0) : kind == 1 ? obs[31:0] : 0;
-      3:
-      ring_data=kind==0 ? (was_taken ? final_first_take_cpu : 0) : peer_link && kind==1 ? final_link_seq_cpu[31:0] : 0;
-      4:
-      ring_data=kind==0 ? (was_taken ? final_last_take_cpu : 0) : peer_link && kind==1 ? final_link_seq_cpu[63:32] : 0;
-      5:
-      ring_data=kind==0 ? {16'd0,selected_tag} : kind==1 ?
-        {peer_ack ? final_ack_tag_cpu : 16'd0,selected_generation} : 0;
-      6:
-      ring_data=kind==0 ? (was_prepared ? prepare_slack : 0) : kind==1 ?
-        {obs_slot,selected_length,obs[107:88]} : 0;
-      7:
-      ring_data = {
-        1'b0,
-        mic_verdict,
-        kind == 1 && peer_link ? final_link_bits_cpu : 4'd0,
-        kind == 1 ? obs[115:108] : 8'd0,
-        next_seq
-      };
-    endcase
-  end
-  // Each entry has eight receipt words below address 512 and, in a secure
-  // build, three counter words at the matching index in the upper half.
-  (* ram_style="block" *)reg [31:0] result_ring  [0:1023];
-  reg [31:0] ring_q;
-  reg [31:0] counter_data;
-  always @* begin
-    counter_data = 0;
-    if (protected_peer && peer_link) begin
-      case (ctr_word)
-        0: counter_data = final_counters_cpu[31:0];
-        1: counter_data = final_counters_cpu[71:40];
-        2: counter_data = {1'b1, 15'd0, final_counters_cpu[79:72], final_counters_cpu[39:32]};
-        default: ;
-      endcase
-    end
-  end
-  wire counter_access = SECURITY_ENABLED &&
-      (state == PUBLISH_CTR || state == CTR_READ || state == CTR_COPY);
-  wire [9:0] ring_addr = {counter_access, cursor, counter_access ? {1'b0, ctr_word} : ring_word};
-  always @(posedge s_axi_aclk) begin
-    if (state == PUBLISH_WORD || (SECURITY_ENABLED && state == PUBLISH_CTR))
-      result_ring[ring_addr] <= counter_access ? counter_data : ring_data;
-    else ring_q <= result_ring[ring_addr];
-  end
-
-  reg  [ 8:0] copy_index;
-  wire [ 9:0] next_copy_index = {1'b0, copy_index} + 10'd1;
+  wire [3:0] result_word_index;
+  wire [31:0] response_word;
+  reg [8:0] copy_index;
+  wire [9:0] next_copy_index = {1'b0, copy_index} + 10'd1;
   wire [10:0] copy_length = rx_slot_snapshot_cpu[320+:11];
-  wire [ 9:0] copy_words = ({1'b0, copy_length} + 12'd3) >> 2;
+  wire [9:0] copy_words = ({1'b0, copy_length} + 12'd3) >> 2;
   assign rx_slot_addr_cpu = copy_index;
   assign rx_slot_read_cpu = state == SLOT_READ;
-  reg  [31:0] response_word;
+  reg  [31:0] header_word;
   wire [ 3:0] health = {owner_fault_sync[1], unknown, quarantined, clock_fault_cpu};
   always @* begin
-    response_word = 0;
+    header_word = 0;
     case (state)
-      TIME_COPY:
-      case (word_index)
-        0: response_word = 32'h32544c53;
-        1: response_word = snap_now_cpu[31:0];
-        2: response_word = snap_now_cpu[63:32];
-        3: response_word = snap_base_cpu[31:0];
-        4: response_word = snap_base_cpu[63:32];
-        5: response_word = snap_epoch_cpu[31:0];
-        6: response_word = snap_epoch_cpu[63:32];
-        7: response_word = {28'd0, snap_flags_cpu & (clock_fault_cpu ? 4'b1000 : 4'b1111)};
-        8: response_word = {16'd0, snap_drops_cpu};
-        default: response_word = {28'd0, health};
-      endcase
+      TIME_COPY: header_word = time_word;
       SLOT_HEADER:
       case (word_index)
-        0: response_word = 32'h32584c53;
+        0: header_word = 32'h32584c53;
         1:
-        response_word = {
+        header_word = {
           18'd0, rx_slot_index_cpu, rx_slot_snapshot_cpu[36], rx_slot_snapshot_cpu[37], copy_length
         };
-        2: response_word = rx_slot_snapshot_cpu[192+:32];
-        3: response_word = {rx_slot_snapshot_cpu[256+:12], rx_slot_snapshot_cpu[352+:20]};
+        2: header_word = rx_slot_snapshot_cpu[192+:32];
+        3: header_word = {rx_slot_snapshot_cpu[256+:12], rx_slot_snapshot_cpu[352+:20]};
       endcase
-      RING_COPY: response_word = ring_q;
     endcase
   end
-  // CQ headers are streamed directly. The DMA address counts from word
-  // four, so rotate both addresses modulo 512 for a payload-only RAMB18.
-  wire [8:0] payload_word_address = copy_index + 9'd4;
-  always @(posedge s_axi_aclk)
-    if (state == SLOT_COPY)
-      response[payload_word_address] <= rx_slot_data_cpu;
 
-  // A pre-bind snapshot has its own ten-word, read-only control bank.
-  // The response BRAM and staging BRAM have no PS address or data inputs.
-  (* ram_style="distributed" *) reg [31:0] time_words[0:9];
-  always @(posedge s_axi_aclk)
-    if (state == TIME_COPY && dma_active_op == 0)
-      time_words[word_index] <= response_word;
+  sle_io_time_window time_window (
+      .s_axi_aclk(s_axi_aclk),
+      .s_axi_aresetn(s_axi_aresetn),
+      .l_clk(l_clk),
+      .source_resetn(source_resetn),
+      .snap_request(snap_request),
+      .waiting(state == TIME_WAIT),
+      .copying(state == TIME_COPY),
+      .mmio_copy(dma_active_op == 0),
+      .now_src(now_src),
+      .base_src(base_src),
+      .epoch_src(epoch_src),
+      .now32_src(now32_src),
+      .rx_capacity_drops_src(rx_capacity_drops_src),
+      .epoch_valid_src(epoch_valid_src),
+      .sample_valid_src(sample_valid_src),
+      .word_index(word_index),
+      .read_index(s_axi_araddr[5:2]),
+      .health(health),
+      .clock_fault_cpu(clock_fault_cpu),
+      .capture_time(capture_time),
+      .snap_now_cpu(snap_now_cpu),
+      .snap_epoch_cpu(snap_epoch_cpu),
+      .snap_base_cpu(snap_base_cpu),
+      .snap_relative_cpu(snap_relative_cpu),
+      .snap_flags_cpu(snap_flags_cpu),
+      .time_word(time_word),
+      .time_read_data(time_read_data)
+  );
 
   wire irq_any = fault_pending || (dma_enable ? dma_cq_irq_ready : ring_count != 0);
   reg [7:0] irq_mask;
@@ -2030,7 +1646,6 @@ module sle_io_transport #(
   wire [7:0] irq_raw = {
     irq_latched, (fault_pending || fault_live || dma_axi_error), stop_available, irq_any
   };
-  wire [7:0] irq_pending = irq_raw & irq_mask;
   wire irq_clear_write = word_write && aw == SLIO_REG_IRQ_CLEAR;
   wire [7:3] irq_new_command = {
     TIMED_FASTLOCK && word_write && aw == 14'h348,
@@ -2077,129 +1692,66 @@ module sle_io_transport #(
     else if (resident_mode && can_fence) retained_fence <= 1;
   assign schedule_drained = can_fence || (schedule_pending && retained_fence);
   wire bundle_retired = !event_live && needs_retire == 0 && coord_idle && receipts_retired;
-  // Decode MMIO banks locally on AR, merge only the selected read data.
-  wire read_aligned = s_axi_araddr[1:0] == 0;
-  wire read_mmio = s_axi_araddr[13:10] == 0;
-  wire read_build_id = s_axi_araddr[9:5] == 1;
-  wire read_instant = TIMED_PHY && s_axi_araddr >= 14'h2c0 && s_axi_araddr <= 14'h308;
-  wire read_fastlock = TIMED_FASTLOCK && s_axi_araddr[13:6] == 8'h0d;
-  wire [8:0] read_select = DMA_MASTER && dma_mmio_read ? 9'h100 :
-      !read_mmio ? 9'd0 : read_build_id ? 9'h01 :
-      !read_aligned ? 9'd0 : read_instant ? 9'h40 : read_fastlock ? 9'h80 :
-      (9'b1 << s_axi_araddr[9:7]) & 9'h3f;
-  reg [8:0] read_bank;
-  reg [31:0] read_data_bank[0:8], read_hold[0:8];
-  reg [31:0] read_data_merged;
-  always @(posedge s_axi_aclk) if (read_start) read_bank <= read_select;
+  wire [31:0] read_data_merged;
+  sle_io_mmio_read #(
+      .USE_BUILD_ID(USE_BUILD_ID),
+      .RX_RESERVATIONS(RX_RESERVATIONS),
+      .DMA_MASTER(DMA_MASTER),
+      .SECURITY_ENABLED(SECURITY_ENABLED),
+      .TX_LMAC(TX_LMAC),
+      .SEC_SUBSYSTEM(SEC_SUBSYSTEM),
+      .TIMED_PHY(TIMED_PHY),
+      .TIMED_FASTLOCK(TIMED_FASTLOCK),
+      .LONG_TX(LONG_TX),
+      .FT2_LINK(FT2_LINK),
+      .PS_RETAINED_SCHEDULE(PS_RETAINED_SCHEDULE),
+      .RESIDENT(RESIDENT),
+      .SELF_MASK_TAIL_PAIRS(SELF_MASK_TAIL_PAIRS),
+      .SLIO_REG_IRQ_MASK(SLIO_REG_IRQ_MASK),
+      .SLIO_REG_IRQ_CLEAR(SLIO_REG_IRQ_CLEAR)
+  ) mmio_read (
+      .s_axi_aclk(s_axi_aclk),
+      .read_start(read_start),
+      .s_axi_araddr(s_axi_araddr),
+      .instant_read_data(instant_read_data),
+      .fastlock_read_data(fastlock_read_data),
+      .dma_mmio_rdata(dma_mmio_rdata),
+      .stop_busy(stop_busy),
+      .stop_available(stop_available),
+      .irq_any(irq_any),
+      .quarantined(quarantined),
+      .busy_port(busy_port),
+      .bound(bound),
+      .irq_mask(irq_mask),
+      .irq_raw(irq_raw),
+      .command_ack(command_ack),
+      .code(code),
+      .time_token(time_token),
+      .time_ack(time_ack),
+      .instant_active_phy(instant_active_phy),
+      .nonrx_count(nonrx_count),
+      .rx_count(rx_count),
+      .health(health),
+      .stop_ack(stop_ack),
+      .clear_done(clear_done),
+      .mode(mode),
+      .event_live(event_live),
+      .event_released(event_released),
+      .event_terminal(event_terminal),
+      .needs_retire(needs_retire),
+      .time_read_data(time_read_data),
+      .bundle_retired(bundle_retired),
+      .stop_summary(stop_summary),
+      .stop_sample(stop_sample),
+      .stop_identity(stop_identity),
+      .target(target),
+      .active_slot(active_slot),
+      .schedule_bound(schedule_bound),
+      .schedule_rejected(schedule_rejected),
+      .schedule_pending(schedule_pending),
+      .read_data_merged(read_data_merged)
+  );
 
-  // HP1 is another one-hot bank. Avoid a final 32-bit priority mux.
-  always @* begin
-    read_data_bank[6] = instant_read_data;
-    read_data_bank[7] = fastlock_read_data;
-    read_data_bank[8] = dma_mmio_rdata;
-  end
-  for (genvar rd = 0; rd < 9; rd = rd + 1) begin : capture_read_bank
-    always @(posedge s_axi_aclk)
-      if (read_start && read_select[rd])
-        read_hold[rd] <= read_data_bank[rd];
-  end
-  integer read_index;
-  always @* begin
-    read_data_merged = 0;
-    for (read_index = 0; read_index < 9; read_index = read_index + 1)
-    read_data_merged = read_data_merged | ({32{read_bank[read_index]}} & read_hold[read_index]);
-  end
-
-  always @* begin
-    if (read_build_id) read_data_bank[0] = build_id[s_axi_araddr[4:2]*32+:32];
-    else
-      case (s_axi_araddr[6:2])
-        5'h00: read_data_bank[0] = 32'h31494c53;
-        5'h01: read_data_bank[0] = RX_RESERVATIONS ? 32'h00010001 : 32'h00010000;
-        5'h02: read_data_bank[0] = 16384;
-        5'h03:
-        read_data_bank[0] = {
-          27'd0, (stop_busy || stop_available), irq_any, quarantined, busy_port, bound
-        };
-        5'h10:
-        read_data_bank[0] = 32'h1 | (DMA_MASTER ? SLIO_CAP_DMA_OBJECTS : 0) | (SECURITY_ENABLED ? 32'h80 : 0) | (TX_LMAC ? 32'h20000 : 0) |
-          (SEC_SUBSYSTEM ? SLIO_CAP_SEC_SUBSYSTEM : 0) | SLIO_CAP_IRQ |
-          (TIMED_PHY ? 32'h00080000 : 0) | (TIMED_FASTLOCK ? 32'h00000100 : 0) |
-          (LONG_TX && TIMED_FASTLOCK && SECURITY_ENABLED && TX_LMAC && FT2_LINK ? 32'h00200000 : 0) |
-          (LONG_TX && SECURITY_ENABLED && TX_LMAC && FT2_LINK ? 32'h00010000 : 0);
-        SLIO_REG_IRQ_MASK[6:2]: read_data_bank[0] = {24'd0, irq_mask};
-        SLIO_REG_IRQ_PENDING[6:2]: read_data_bank[0] = {24'd0, irq_pending};
-        5'h1b: read_data_bank[0] = command_ack;
-        5'h1c: read_data_bank[0] = code;
-        SLIO_REG_IRQ[6:2], SLIO_REG_IRQ_CLEAR[6:2]: read_data_bank[0] = {24'd0, irq_raw};
-        default: read_data_bank[0] = 0;
-      endcase
-  end
-  always @* begin
-    case (s_axi_araddr[6:2])
-      5'h00:   read_data_bank[1] = time_token;
-      5'h01:   read_data_bank[1] = time_ack;
-      5'h06:   read_data_bank[1] = 1;
-      5'h07:   read_data_bank[1] = bound ? instant_active_phy : 0;
-      5'h08:   read_data_bank[1] = nonrx_count;
-      5'h09:   read_data_bank[1] = rx_count;
-      5'h0b:   read_data_bank[1] = health;
-      5'h0d:   read_data_bank[1] = stop_ack;
-      5'h16:   read_data_bank[1] = bound;
-      5'h18:   read_data_bank[1] = quarantined;
-      5'h19:   read_data_bank[1] = clear_done;
-      5'h1a:   read_data_bank[1] = 2;
-      5'h1b:   read_data_bank[1] = 2208;
-      default: read_data_bank[1] = 0;
-    endcase
-  end
-  always @* begin
-    case (s_axi_araddr[6:2])
-      5'h0a: read_data_bank[2] = mode;
-      5'h0b:
-      read_data_bank[2] = {
-        28'd0, event_live || needs_retire != 0, event_released, event_terminal, event_live
-      };
-      default: read_data_bank[2] = 0;
-    endcase
-  end
-  always @* begin
-    case (s_axi_araddr[6:2])
-      0, 1, 2, 3, 4, 5, 6, 7, 8, 9: read_data_bank[3] = time_words[s_axi_araddr[5:2]];
-      5'h0e: read_data_bank[3] = 'h800;
-      5'h0f: read_data_bank[3] = bundle_retired;
-      default: read_data_bank[3] = 0;
-    endcase
-  end
-  always @* begin
-    case (s_axi_araddr[6:2])
-      5'h05:   read_data_bank[4] = stop_ack;
-      5'h06:   read_data_bank[4] = stop_summary;
-      5'h07:   read_data_bank[4] = stop_sample;
-      5'h08:   read_data_bank[4] = stop_identity;
-      default: read_data_bank[4] = 0;
-    endcase
-  end
-  always @* begin
-    case (s_axi_araddr[6:2])
-      5'h09:
-      read_data_bank[5] = {
-        PS_RETAINED_SCHEDULE != 0,
-        RESIDENT != 0,
-        15'd0,
-        target,
-        3'd0,
-        schedule_bound,
-        1'b0,
-        active_slot,
-        2'd0,
-        schedule_rejected,
-        schedule_pending
-      };
-      5'h0b: read_data_bank[5] = SELF_MASK_TAIL_PAIRS;
-      default: read_data_bank[5] = 0;
-    endcase
-  end
   always @(posedge s_axi_aclk) begin
     if (!s_axi_aresetn) begin
       aw_valid <= 0;
@@ -2263,7 +1815,6 @@ module sle_io_transport #(
     end
   end
 
-
   assign dma_transport_ready = state == IDLE;
   generate
     if (DMA_MASTER) begin : ring_dma
@@ -2302,9 +1853,8 @@ module sle_io_transport #(
           .transport_reject(reject_reason),
           .result_word_valid(state == RING_COPY || state == CTR_COPY || state == TIME_COPY ||
             state == SLOT_HEADER),
-          .result_word_index(state == CTR_COPY ? 4'd8 + {2'd0,ctr_word} :
-            state == RING_COPY ? {1'b0,ring_word} : word_index),
-          .result_word(state == CTR_COPY ? (bound ? ring_q : 32'd0) : response_word),
+          .result_word_index(result_word_index),
+          .result_word(response_word),
           .response_read(dma_response_read),
           .response_addr(dma_response_addr),
           .response_data(response_q),
@@ -2399,8 +1949,6 @@ module sle_io_transport #(
                       tx_lmac_mode && active_protected_context;
   wire long_data = long_profile && staged_secure && flags[1] &&
                    descriptor[3][1:0] == 0 && !flags[2];
-  wire long_resident = LONG_TX && ((frame_valid[0] && bank_wire_len[0] > 255) ||
-                                  (frame_valid[1] && bank_wire_len[1] > 255));
   wire frame_encoding_ok=descriptor[3][31:20]==0 && (flags[1] ?
     (descriptor[3][19:9]==staged_length && descriptor[3][2]==(staged_length==0)) :
     (staged_length<=255 && descriptor[3][19:12]==staged_length && !flags[2] &&
@@ -2493,10 +2041,7 @@ module sle_io_transport #(
         .bound_phy_cpu(bound ? binding_phy : 32'd0),
         .tx_ready_cpu(load_ready && tx_transport_idle),
         .ingress_idle_cpu(!busy_port && !event_live && coord_idle && tx_quiet && crypto_tx_idle && tx_owner_ready),
-        .first_prepared_cpu(execution == EV_CHECK_PREPARE && !first_preparation_late &&
-            (action == 3 || mod_le32(
-            prepared_at, prepare_limit
-        ))),
+        .first_prepared_cpu(first_prepared),
         .pending_cpu(instant_pending),
         .irq_event_cpu(instant_irq_event),
         .lock_slots_cpu(instant_lock_slots),
@@ -2545,17 +2090,78 @@ module sle_io_transport #(
       state <= COMMAND_COMPLETE;
     end
   endtask
-  task pop_result;
-    begin
-      oldest <= oldest + 1'b1;
-      if (found_kind == 1) rx_count <= rx_count - 1'b1;
-      else begin
-        nonrx_count <= nonrx_count - 1'b1;
-        if (found_kind == 2) fault_live <= 0;
-        else if (found_event == event_tag) event_released <= 1;
-      end
-    end
-  endtask
+  wire clear_wait_done = (!end_session || sec_stop_done) && (!RESIDENT || !mirror_wiping) &&
+      !owner_hold && !private_busy && (!(clearing || security_revoke_wait) || !private_installed) &&
+      tx_quiet && quiet_sync[1];
+  wire clear_session = state == CLEAR_WAIT && !(RESIDENT && security_revoke_wait) &&
+      clear_wait_done && !(context_release && !clearing);
+  wire dma_accept = dma_transport_request && dma_transport_ready && !(end_request && !dma_port_owned);
+  // Non-frame heads pop at post-B ACK. An RX frame also needs the slot ACK.
+  wire pop_result = (dma_accept && dma_transport_op == 6 && (found_kind != 1 || !found_frame)) ||
+      (state == SLOT_WAIT && rx_slot_ack_cpu == rx_slot_request_cpu && rx_slot_op_cpu == 1 &&
+       rx_slot_code_cpu == 0 && !clearing);
+  sle_io_result_ring #(
+      .SECURITY_ENABLED(SECURITY_ENABLED)
+  ) results (
+      .s_axi_aclk(s_axi_aclk),
+      .s_axi_aresetn(s_axi_aresetn),
+      .clear_session(clear_session),
+      .publish_find(state == PUBLISH_FIND),
+      .publish_word(state == PUBLISH_WORD),
+      .publish_ctr(state == PUBLISH_CTR),
+      .kind(kind),
+      .obs_slot(obs_slot),
+      .publish_complete(publish_complete),
+      .last_word(last_word),
+      .last_counter(last_counter),
+      .nonrx_count(nonrx_count),
+      .rx_count(rx_count),
+      .event_tag(event_tag),
+      .selected_tag(selected_tag),
+      .was_prepared(was_prepared),
+      .was_taken(was_taken),
+      .status(status),
+      .reason(reason),
+      .fault_reason(fault_reason),
+      .accepted(accepted),
+      .prepared_at(prepared_at),
+      .prepare_slack(prepare_slack),
+      .final_first_take_cpu(final_first_take_cpu),
+      .final_last_take_cpu(final_last_take_cpu),
+      .final_obs_cpu(final_obs_cpu),
+      .final_len_cpu(final_len_cpu),
+      .final_generation({final_gen_cpu[1][15:0], final_gen_cpu[0][15:0]}),
+      .mode_bidir(mode_bidir),
+      .final_link_cpu(final_link_cpu),
+      .final_ack_cpu(final_ack_cpu),
+      .final_secure_cpu(final_secure_cpu),
+      .final_plain_duplicate_cpu(final_plain_duplicate_cpu),
+      .final_link_bits_cpu(final_link_bits_cpu),
+      .final_link_seq_cpu(final_link_seq_cpu),
+      .final_ack_tag_cpu(final_ack_tag_cpu),
+      .final_counters_cpu(final_counters_cpu),
+      .read_head(dma_accept && dma_transport_op == 3),
+      .ring_copy(state == RING_COPY),
+      .ctr_read(state == CTR_READ),
+      .ctr_copy(state == CTR_COPY),
+      .pop_result(pop_result),
+      .bound(bound),
+      .found_kind(found_kind),
+      .found_slot(found_slot),
+      .found_frame(found_frame),
+      .found_event(found_event),
+      .word_index(word_index),
+      .header_word(header_word),
+      .result_word_index(result_word_index),
+      .response_word(response_word),
+      .slot_copy(state == SLOT_COPY),
+      .copy_index(copy_index),
+      .rx_slot_data_cpu(rx_slot_data_cpu),
+      .dma_response_read(dma_response_read),
+      .dma_response_addr(dma_response_addr[8:0]),
+      .response_q(response_q)
+  );
+
   task launch_event;
     begin
       event_tag <= flags[31:16];
@@ -2574,7 +2180,141 @@ module sle_io_transport #(
       state <= CLEAR_SLOTS;
     end
   endtask
-  integer bank;
+  // Decode once so the selected command and TX bank writes take effect
+  // on the same edge, including all admission and identity checks.
+  wire extended_request = request_bytes == 20 + {frame_words, 2'b00};
+  wire basic_request = request_bytes == 16 + {frame_words, 2'b00};
+  reg [3:0] decode_status;
+  always @* begin
+    decode_status = 0;
+    if (!bound) decode_status = 2;
+    else if (resident_mode && schedule_pending && control && (opcode == 1 || opcode == 2))
+      decode_status = 3;
+    else if (!control && (stop_inhibit || instant_block_cpu)) decode_status = 6;
+    else if (instant_ingress_fenced && !control) decode_status = 3;
+    else if (instant_lock_slots && descriptor[0] == CONTEXT_MAGIC) decode_status = 3;
+    else if (!control && (event_live || schedule_pending)) decode_status = 3;
+    else if (descriptor[0] == FRAME_MAGIC) begin
+      if (SEC_SUBSYSTEM && sec_privacy_fence) decode_status = 3;
+      else if ((!basic_request &&
+                !(resident_mode && extended_request && active_slot_onehot[flags[10:8]] && descriptor[4] != 0)) ||
+               (MULTIRATE_LINK && bound_rate != 0 &&
+                (flags[1] == access16 || (staged_length > 255 && !long_data))) ||
+               !frame_encoding_ok || !active_context_valid || identity[15:0] == 0 ||
+               staged_length > active_max_tx_wire ||
+               (staged_secure && (staged_length > (long_data ? 11'd1520 : 11'd251) ||
+                                  mic_length > active_max_tx_wire)) ||
+               flags[2] != active_crc_mode[1] || |flags[31:11] ||
+               (basic_request && |flags[10:8]) || |identity[31:27] ||
+               flags[3] != (flags[1] && staged_length == 0))
+        decode_status = 1;
+      else if (frame_valid[flags[0]] && bank_tag[flags[0]] == identity[15:0] &&
+               extended_request && generation_mismatch)
+        decode_status = 2;
+      else if (frame_valid[!flags[0]] && bank_tag[!flags[0]] == identity[15:0]) decode_status = 2;
+      else if (frame_valid[flags[0]] || tx_held[flags[0]]) decode_status = 3;
+    end else if (control) begin
+      if (request_bytes != 16 || |flags[31:14]) decode_status = 1;
+      else
+        case (opcode)
+          1:
+          if(flags[10:8]>=CONTEXT_COUNT || !context_valid[flags[10:8]] ||
+                    context_tag[flags[10:8]]!=identity[15:0])
+            decode_status = 2;
+          else if (instant_lock_slots || instant_block_cpu || !bundle_retired || (schedule_pending && (resident_mode || !active_slot_onehot[flags[10:8]])) ||
+                             (frame_valid != 0 && !(resident_mode && protected_context[flags[10:8]])))
+            decode_status = 3;
+          2:
+          if (!frame_valid[flags[11]] || bank_tag[flags[11]] != identity[15:0]) decode_status = 2;
+          else if (event_live || tx_held[flags[11]]) decode_status = 3;
+          default: ;
+        endcase
+    end
+  end
+  wire decode_accept = state == DECODE && decode_status == 0;
+  wire keep_private = private_installed && flags[10:8] == private_slot && !protected_context[private_slot];
+  wire revoke_context = decode_accept && control && opcode == 1 && !keep_private &&
+      (protected_context[flags[10:8]] || (resident_mode && !schedule_pending));
+  wire accept_secure_offer = (state == SEAL_READ || state == SEAL_SEND || state == SEAL_WAIT) &&
+      secure_offer_done && !stop_inhibit && !secure_offer_failed;
+  wire accept_plain_offer = state == OFFER_WAIT && tx_owner_done && !stop_inhibit && !tx_owner_failed;
+  wire clear_config = SEC_SUBSYSTEM ? sec_global_issue : clear_at_stop && stop_drained && !stop_config_clear;
+  sle_io_tx_bank_store #(
+      .RESIDENT(RESIDENT),
+      .CONTEXT_COUNT(CONTEXT_COUNT),
+      .SECURITY_ENABLED(SECURITY_ENABLED),
+      .LONG_TX(LONG_TX)
+  ) banks (
+      .s_axi_aclk(s_axi_aclk),
+      .s_axi_aresetn(s_axi_aresetn),
+      .bound(bound),
+      .stop_config_clear(stop_config_clear),
+      .session_destroy(session_destroy),
+      .active_slot(active_slot),
+      .target(target),
+      .active_slot_onehot(active_slot_onehot),
+      .save_frames(RESIDENT && schedule_bind && transfer_ready && !active_slot_onehot[target]),
+      .restore_frames(RESIDENT && schedule_complete && !transfer_cancelled && !active_slot_onehot[target]),
+      .security_revoke(security_revoke),
+      .erase_target(erase_target),
+      .mirror_wiping(mirror_wiping),
+      .cancel_tx(cancel_tx),
+      .invalidate_phy(rx_timed_change_cpu || (word_write && aw == 'h0d4 && bound && rx_reconfig_permit_cpu)),
+      .clear_config(clear_config),
+      .clear_candidates(state == CLEAR_SLOTS && needs_retire == 0),
+      .clear_session(clear_session),
+      .sec_slot_issue(sec_slot_issue),
+      .revoke_context(revoke_context),
+      .sec_slot_clear_target(sec_slot_clear_target),
+      .context_slot(flags[10:8]),
+      .write_frame(decode_accept && descriptor[0] == FRAME_MAGIC),
+      .release_frame(decode_accept && control && opcode == 2),
+      .release_bank(flags[11]),
+      .flags(flags[3:0]),
+      .staged_tag(identity[15:0]),
+      .staged_length(staged_length),
+      .mic_length(mic_length[10:0]),
+      .staged_info(descriptor[3][19:0]),
+      .staged_secure(staged_secure),
+      .extended(extended_request),
+      .generation(descriptor[4]),
+      .tx_held(tx_held),
+      .frame_valid(frame_valid),
+      .tags({bank_tag[1], bank_tag[0]}),
+      .generation_mismatch(generation_mismatch),
+      .long_resident(long_resident),
+      .held_security_start(held_security_start),
+      .load_bank(load_bank),
+      .loading_event(loading_event),
+      .event_whitening(event_whitening),
+      .tx_lmac_mode(tx_lmac_mode),
+      .tx_seed(tx_seed),
+      .byte_index(byte_index),
+      .staging_q(staging_q),
+      .sec_read_data(sec_read_data),
+      .update_seed(state == EVENT_PREP && !stop_inhibit && !instant_block_cpu && action != 3 && reload_needed),
+      .capture_offer(accept_plain_offer || accept_secure_offer),
+      .offer_sn(accept_secure_offer ? secure_offer_sn : offered_sn),
+      .offer_nesn(accept_secure_offer ? secure_offer_nesn : offered_nesn),
+      .capture_cipher(state == CIPHER_CAPTURE && sec_read_valid && !stop_inhibit && !secure_offer_failed),
+      .start_load(state == BANK_LOAD && load_ready),
+      .send_byte(state == PAYLOAD_SEND && byte_ready),
+      .bank_prepared(state == BANK_WAIT && prepared),
+      .owner_prepared(state == OWNER_WAIT && tx_owner_done && !tx_owner_failed),
+      .reload_needed(reload_needed),
+      .secure_offer(secure_offer),
+      .connected(connected),
+      .empty_frame(empty_frame),
+      .crc32(load_crc32),
+      .prepared_nesn(prepared_nesn),
+      .plain_length(plain_length),
+      .length(length),
+      .load_generation(load_generation),
+      .load_seed(load_seed),
+      .tx_info(tx_info),
+      .payload_byte(payload_byte)
+  );
+
   always @(posedge s_axi_aclk) begin
     if (!s_axi_aresetn) begin
       state <= IDLE;
@@ -2593,11 +2333,7 @@ module sle_io_transport #(
       erase_request <= 0;
       erase_target <= 0;
       context_fail_release <= 0;
-      physical_valid <= 0;
       extended_frame <= 0;
-      bank_secure <= 0;
-      bank_wire_len[0] <= 0;
-      bank_wire_len[1] <= 0;
       clear_done <= 1;
       clearing <= 0;
       end_session <= 0;
@@ -2623,9 +2359,6 @@ module sle_io_transport #(
       schedule_bound <= 0;
       schedule_pending <= 0;
       schedule_rejected <= 0;
-      frame_valid <= 0;
-      bank_security_start <= 0;
-      sealed_banks <= 0;
       owner_clear <= 0;
       start_event <= 0;
       cancel_event <= 0;
@@ -2643,13 +2376,8 @@ module sle_io_transport #(
       rx_slot_op_cpu <= 0;
       rx_slot_index_cpu <= 0;
       rx_slot_generation_cpu <= 0;
-      nonrx_count <= 0;
-      rx_count <= 0;
-      next_seq <= 1;
       publish_event <= 0;
       publish_rx <= 0;
-      oldest <= 0;
-      producer <= 0;
       fault_pending <= 0;
       fault_live <= 0;
       fault_seen <= 0;
@@ -2690,10 +2418,6 @@ module sle_io_transport #(
         end
       end
       if (!bound || clearing || stop_config_clear) protected_context <= 0;
-      if (cancel_tx || !bound) begin
-        sealed_banks   <= 0;
-        physical_valid <= 0;
-      end
       if (word_write)
         case (aw)
           'h0d4:
@@ -2702,7 +2426,6 @@ module sle_io_transport #(
             four_pilots <= write_pilot4;
             is_ft2 <= write_rate_valid && (wd[31:8] == 1 || write_pilot4);
             selected_ft2_rate <= wd[7:0] == 4 ? 2'd2 : wd[7:0] == 2 ? 2'd1 : 2'd0;
-            if (bound) physical_valid <= 0;
           end
           'h0d8:
           if(wd==1 && mode>=3 && link_profile_matches && (!MULTIRATE_RX || !rx_fast_exclusive_cpu) && !stop_available && !quarantined && clear_done && sec_initial_ready &&
@@ -2728,9 +2451,6 @@ module sle_io_transport #(
         is_ft2 <= rx_timed_target_cpu[0];
         four_pilots <= rx_timed_target_cpu[1];
         selected_ft2_rate <= 2;
-        // Only the waveform representation is stale. The directory and
-        // payload RAM retain the original candidate, counter and ciphertext.
-        physical_valid <= 0;
       end
       if (stop_busy && !schedule_pending) freeze <= 1;
       if (stop_busy) stop_observed <= stop_observed | stop_acks;
@@ -2755,9 +2475,8 @@ module sle_io_transport #(
       // CLEAR_SESSION removes configuration after the cut. Published receipts and
       // retained host frames remain available for their normal disposition.
       if (sec_global_issue && bound) freeze <= 1;
-      if (SEC_SUBSYSTEM ? sec_global_issue : clear_at_stop && stop_drained && !stop_config_clear) begin
+      if (clear_config) begin
         context_valid <= 0;
-        frame_valid <= 0;
         owner_slots <= 0;
         owner_clear <= RESIDENT || owner_hold;
         stop_config_clear <= 1;
@@ -2774,15 +2493,6 @@ module sle_io_transport #(
         security_revoke <= 1;
         erase_target <= sec_slot_clear_target;
         erase_request <= !erase_request;
-        for (bank = 0; bank < 2; bank = bank + 1)
-        if (physical_slot[bank] == sec_slot_clear_target) physical_valid[bank] <= 0;
-        if (active_slot_onehot[sec_slot_clear_target]) begin
-          frame_valid <= 0;
-          sealed_banks <= 0;
-          cipher_word <= 0;
-          bank_generation[0] <= 0;
-          bank_generation[1] <= 0;
-        end
       end
       if (sec_leaf_valid && sec_leaf_ready) protected_context[sec_commit_slot] <= 1;
       if (SEC_SUBSYSTEM && stop_config_clear && !stop_busy && !sec_revoke_valid) begin
@@ -2840,16 +2550,6 @@ module sle_io_transport #(
         schedule_rejected <= 1;
         target <= active_slot;
       end else if (schedule_complete) begin
-        if (RESIDENT && !active_slot_onehot[target]) begin
-          for (bank = 0; bank < 2; bank = bank + 1) begin
-            {frame_valid[bank],sealed_banks[bank],bank_tag[bank],bank_len[bank],bank_info[bank],
-             bank_flags[bank],bank_secure[bank],bank_seed[bank],bank_sn[bank],bank_nesn[bank],
-             bank_generation[bank]} <= restored_frames[bank*98+3+:94];
-            bank_security_start[bank] <= restored_frames[bank*98+97];
-            bank_wire_len[bank] <= restored_frames[bank*98+68+:11] +
-              (restored_frames[bank*98+44] ? 11'd4 : 11'd0);
-          end
-        end
         if (target_owner_context && mode_lmac) owner_slots[target] <= 1;
         schedule_pending <= 0;
         schedule_bound   <= 1;
@@ -2861,9 +2561,13 @@ module sle_io_transport #(
         publish_event <= 1;
         publish_rx <= final_valid_cpu;
         needs_retire <= final_valid_cpu;
-        slot_frame <= {final_obs_cpu[1][71], final_obs_cpu[0][71]} & final_valid_cpu;
+        slot_frame <= {final_obs_cpu[143], final_obs_cpu[71]} & final_valid_cpu;
         slot_released <= 0;
         slot_acked <= 0;
+      end
+      if (pop_result && found_kind != 1) begin
+        if (found_kind == 2) fault_live <= 0;
+        else if (found_event == event_tag) event_released <= 1;
       end
       case (state)
         IDLE: begin
@@ -2878,7 +2582,7 @@ module sle_io_transport #(
               begin_clear();
               end_session <= 1;
             end
-          end else if (dma_transport_request && dma_transport_ready) begin
+          end else if (dma_accept) begin
             dma_active_op <= dma_transport_op;
             case (dma_transport_op)
               1: begin
@@ -2896,11 +2600,7 @@ module sle_io_transport #(
                 snap_request <= !snap_request;
                 state <= TIME_WAIT;
               end
-              3: begin
-                cursor <= oldest;
-                ring_word <= 0;
-                state <= RING_READ;
-              end
+              3: state <= RING_READ;
               4, 5: begin
                 rx_slot_index_cpu <= dma_slot_index;
                 rx_slot_generation_cpu <= final_gen_cpu[dma_slot_index];
@@ -2912,7 +2612,6 @@ module sle_io_transport #(
                 // RESULT_WAIT already captured this immutable head, so the
                 // post-B ACK never needs a second BRAM lookup or ID search.
                 if (found_kind != 1) begin
-                  pop_result();
                   finish(0);
                 end else if (found_frame) begin
                   rx_slot_index_cpu <= found_slot;
@@ -2920,7 +2619,6 @@ module sle_io_transport #(
                   rx_slot_op_cpu <= 1;
                   state <= SLOT_ISSUE;
                 end else begin
-                  pop_result();
                   retire_toggle <= !retire_toggle;
                   retire_mask <= found_slot ? 2'b10 : 2'b01;
                   state <= RETIRE_WAIT;
@@ -2956,13 +2654,7 @@ module sle_io_transport #(
         end
         HEADER_GUARD: state <= DECODE;
         DECODE: begin
-          if (!bound) finish(2);
-          else if (resident_mode && schedule_pending && control && (opcode == 1 || opcode == 2))
-            finish(3);
-          else if (!control && (stop_inhibit || instant_block_cpu)) finish(6);
-          else if (instant_ingress_fenced && !control) finish(3);
-          else if (instant_lock_slots && descriptor[0] == CONTEXT_MAGIC) finish(3);
-          else if (!control && (event_live || schedule_pending)) finish(3);
+          if (decode_status != 0) finish(decode_status);
           else
             case (descriptor[0])
               SECURITY_MAGIC: finish(4);
@@ -3001,35 +2693,9 @@ module sle_io_transport #(
                 end
               end
               FRAME_MAGIC: begin
-                if (SEC_SUBSYSTEM && sec_privacy_fence) finish(3);
-                else if ((request_bytes!=16+{frame_words,2'b00} &&
-                  !(resident_mode && request_bytes==20+{frame_words,2'b00} &&
-                    active_slot_onehot[flags[10:8]] && descriptor[4]!=0)) ||
-                 (MULTIRATE_LINK && bound_rate != 0 && (flags[1] == access16 || (staged_length > 255 && !long_data))) || !frame_encoding_ok || !active_context_valid ||
-                 identity[15:0]==0 || identity[26:16]>active_max_tx_wire ||
-                 (staged_secure && (staged_length > (long_data ? 11'd1520 : 11'd251) || mic_length > active_max_tx_wire)) || flags[2]!=active_crc_mode[1] || |flags[31:11] || (request_bytes==16+{frame_words,2'b00} && |flags[10:8]) || |identity[31:27] ||
-                 flags[3]!=(flags[1] && identity[26:16]==0))
-                  finish(1);
-                else if (frame_valid[flags[0]] && bank_tag[flags[0]] == identity[15:0] &&
-                         request_bytes==20+{frame_words,2'b00} && bank_generation[flags[0]]!=descriptor[4])
-                  finish(2);
-                else if (frame_valid[!flags[0]] && bank_tag[!flags[0]] == identity[15:0]) finish(2);
-                else if (frame_valid[flags[0]] || tx_held[flags[0]]) finish(3);
-                else begin
-                  extended_frame <= request_bytes == 20 + {frame_words, 2'b00};
-                  bank_generation[flags[0]] <= request_bytes==20+{frame_words,2'b00} ? descriptor[4] : 1;
-                  physical_valid[flags[0]] <= 0;
-                  load_bank <= flags[0];
-                  bank_tag[flags[0]] <= identity[15:0];
-                  bank_len[flags[0]] <= identity[26:16];
-                  bank_secure[flags[0]] <= staged_secure;
-                  bank_security_start[flags[0]] <= 0;
-                  bank_wire_len[flags[0]] <= staged_secure ? mic_length[10:0] : staged_length;
-                  bank_info[flags[0]] <= staged_secure ? {mic_length[10:0], descriptor[3][8:0]} : descriptor[3][19:0];
-                  bank_flags[flags[0]] <= flags[3:1];
-                  bank_seed[flags[0]] <= 7'd1;
-                  state <= tx_lmac_mode ? FRAME_OFFER : BANK_LOAD;
-                end
+                extended_frame <= extended_request;
+                load_bank <= flags[0];
+                state <= tx_lmac_mode ? FRAME_OFFER : BANK_LOAD;
               end
               EVENT_MAGIC: begin
                 if (SEC_SUBSYSTEM && sec_privacy_fence) finish(3);
@@ -3065,62 +2731,36 @@ module sle_io_transport #(
                 end
               end
               CONTROL_MAGIC: begin
-                if (request_bytes != 16 || |flags[31:14]) finish(1);
-                else
-                  case (opcode)
-                    1:
-                    if(flags[10:8]>=CONTEXT_COUNT || !context_valid[flags[10:8]] ||
-                    context_tag[flags[10:8]]!=identity[15:0])
-                      finish(2);
-                    else if (instant_lock_slots || instant_block_cpu || !bundle_retired || (schedule_pending && (resident_mode || !active_slot_onehot[flags[10:8]])) ||
-                             (frame_valid != 0 && !(resident_mode && protected_context[flags[10:8]])))
-                      finish(3);
-                    else begin
-                      context_valid[flags[10:8]] <= 0;
-                      if (private_installed && flags[10:8] == private_slot &&
-                          !protected_context[private_slot])
-                        finish(0);
-                      else if (protected_context[flags[10:8]] || (resident_mode && !schedule_pending)) begin
-                        protected_context[flags[10:8]] <= 0;
-                        owner_only_erase <= 0;
-                        security_revoke <= 1;
-                        erase_target <= flags[10:8];
-                        erase_request <= !erase_request;
-                        owner_slots[flags[10:8]] <= 0;
-                        for (bank = 0; bank < 2; bank = bank + 1)
-                        if (physical_slot[bank] == flags[10:8]) physical_valid[bank] <= 0;
-                        if (active_slot_onehot[flags[10:8]]) begin
-                          frame_valid <= 0;
-                          sealed_banks <= 0;
-                          cipher_word <= 0;
-                          bank_generation[0] <= 0;
-                          bank_generation[1] <= 0;
-                        end
-                        security_revoke_wait <= 1;
-                        context_release <= 1;
-                        owner_clear <= !RESIDENT && releasing_last && owner_hold;
-                        state <= CLEAR_WAIT;
-                      end else if (releasing_last && owner_hold) begin
-                        owner_clear <= 1;
-                        context_release <= 1;
-                        state <= CLEAR_WAIT;
-                      end else finish(0);
-                    end
-                    2:
-                    if (!frame_valid[flags[11]] || bank_tag[flags[11]] != identity[15:0]) finish(2);
-                    else if (event_live || tx_held[flags[11]]) finish(3);
-                    else begin
-                      frame_valid[flags[11]] <= 0;
-                      finish(0);
-                    end
-                    3:
-                    if (!event_live || event_tag != identity[15:0]) finish(2);
-                    else begin
-                      cancel_event <= 1;
-                      finish(0);
-                    end
-                    default: finish(4);
-                  endcase
+                case (opcode)
+                  1: begin
+                    context_valid[flags[10:8]] <= 0;
+                    if (keep_private) finish(0);
+                    else if (revoke_context) begin
+                      protected_context[flags[10:8]] <= 0;
+                      owner_only_erase <= 0;
+                      security_revoke <= 1;
+                      erase_target <= flags[10:8];
+                      erase_request <= !erase_request;
+                      owner_slots[flags[10:8]] <= 0;
+                      security_revoke_wait <= 1;
+                      context_release <= 1;
+                      owner_clear <= !RESIDENT && releasing_last && owner_hold;
+                      state <= CLEAR_WAIT;
+                    end else if (releasing_last && owner_hold) begin
+                      owner_clear <= 1;
+                      context_release <= 1;
+                      state <= CLEAR_WAIT;
+                    end else finish(0);
+                  end
+                  2: finish(0);
+                  3:
+                  if (!event_live || event_tag != identity[15:0]) finish(2);
+                  else begin
+                    cancel_event <= 1;
+                    finish(0);
+                  end
+                  default: finish(4);
+                endcase
               end
               default:        finish(1);
             endcase
@@ -3238,11 +2878,8 @@ module sle_io_transport #(
         EVENT_PREP:
         if (stop_inhibit || instant_block_cpu) finish(6);
         else if (action == 3) launch_event();
-        else if (!physical_hit || !sealed_banks[load_bank] ||
-                 (!event_whitening && bank_seed[load_bank] != tx_seed)) begin
-          bank_seed[load_bank] <= tx_seed;
-          state <= BANK_LOAD;
-        end else if (lookahead && !second_bank) begin
+        else if (reload_needed) state <= BANK_LOAD;
+        else if (lookahead && !second_bank) begin
           second_bank <= 1;
           load_bank   <= !load_bank;
         end else launch_event();
@@ -3259,11 +2896,7 @@ module sle_io_transport #(
           if (stop_inhibit) begin
             if (crypto_tx_idle) finish(6);
           end else if (secure_offer_failed) finish(3);
-          else begin
-            bank_sn[load_bank] <= secure_offer_sn;
-            bank_nesn[load_bank] <= secure_offer_nesn;
-            state <= BANK_LOAD;
-          end
+          else state <= BANK_LOAD;
         end else if (stop_inhibit && crypto_tx_idle) finish(6);
         else if (state == SEAL_READ) state <= SEAL_SEND;
         else if (state == SEAL_SEND && sec_byte_ready) begin
@@ -3277,34 +2910,22 @@ module sle_io_transport #(
         if (sec_read_valid) begin
           if (stop_inhibit) finish(6);
           else if (secure_offer_failed) finish(3);
-          else begin
-            if (byte_index[1:0] == 0) cipher_word <= {24'd0, sec_read_data};
-            else cipher_word[byte_index[1:0]*8+:8] <= sec_read_data;
-            state <= PAYLOAD_SEND;
-          end
+          else state <= PAYLOAD_SEND;
         end else if (stop_inhibit && crypto_tx_idle) finish(6);
         OFFER_WAIT:
         if (tx_owner_done) begin
           if (stop_inhibit) finish(6);
           else if (tx_owner_failed) finish(3);
-          else begin
-            bank_sn[load_bank] <= offered_sn;
-            bank_nesn[load_bank] <= offered_nesn;
-            state <= BANK_LOAD;
-          end
+          else state <= BANK_LOAD;
         end
         BANK_LOAD:
         if (load_ready) begin
-          physical_valid[load_bank] <= 0;
           byte_index <= 0;
           state <= length == 0 ? PREPARE : secure_offer && !loading_event ? CIPHER_READ : PAYLOAD_READ;
         end
         PAYLOAD_READ: state <= PAYLOAD_SEND;
         PAYLOAD_SEND:
         if (byte_ready) begin
-          if (!loading_event && !secure_offer && byte_index == 0 && connected &&
-              plain_length == 3 && raw_info[1:0] == 3)
-            bank_security_start[load_bank] <= payload_data[23:0] == 24'h000006;
           if (byte_index + 1'b1 == length) state <= PREPARE;
           else begin
             byte_index <= byte_index + 1'b1;
@@ -3315,46 +2936,18 @@ module sle_io_transport #(
         PREPARE: if (prepare_ready) state <= BANK_WAIT;
         BANK_WAIT:
         if (prepared) begin
-          physical_valid[load_bank] <= 1;
-          physical_slot[load_bank] <= active_slot;
-          physical_tag[load_bank] <= bank_tag[load_bank];
-          physical_generation[load_bank] <= bank_generation[load_bank];
-          physical_seed[load_bank] <= bank_seed[load_bank];
-          sealed_banks[load_bank] <= 1;
           if (loading_event) state <= EVENT_PREP;
           else if (tx_lmac_mode) state <= OWNER_PREPARE;
-          else begin
-            frame_valid[load_bank] <= 1;
-            finish(0);
-          end
+          else finish(0);
         end
         OWNER_PREPARE: if (tx_owner_ready) state <= OWNER_WAIT;
-        OWNER_WAIT:
-        if (tx_owner_done) begin
-          if (!tx_owner_failed) frame_valid[load_bank] <= 1;
-          finish(tx_owner_failed ? 3 : 0);
-        end
+        OWNER_WAIT: if (tx_owner_done) finish(tx_owner_failed ? 3 : 0);
 
-
-        PUBLISH_FIND: begin
-          cursor <= producer;
-          ring_word <= 0;
-          state <= PUBLISH_WORD;
-        end
+        PUBLISH_FIND: state <= PUBLISH_WORD;
         PUBLISH_WORD, PUBLISH_CTR:
         if (!publish_complete) begin
-          if (state == PUBLISH_CTR) ctr_word <= ctr_word + 1'b1;
-          else if (ring_word == 7) begin
-            ctr_word <= 0;
-            state <= PUBLISH_CTR;
-          end else ring_word <= ring_word + 1'b1;
+          if (state == PUBLISH_WORD && last_word) state <= PUBLISH_CTR;
         end else begin
-          producer <= producer + 1'b1;
-          // A live sequence is one of at most 64 consecutive nonzero
-          // numbers. In-order removal guarantees no alias across 65535 -> 1.
-          next_seq <= (&next_seq) ? 16'd1 : next_seq + 1'b1;
-          if (kind == 1) rx_count <= rx_count + 1'b1;
-          else nonrx_count <= nonrx_count + 1'b1;
           if (kind == 2) begin
             fault_live <= 1;
             fault_pending <= 0;
@@ -3376,33 +2969,14 @@ module sle_io_transport #(
           state <= IDLE;
         end
         RING_READ: state <= RING_COPY;
-        RING_COPY: begin
-          if (ring_word == 0) begin
-            found_kind  <= ring_q[27:26];
-            found_frame <= ring_q[28];
-            found_event <= ring_q[15:0];
-          end
-          if (ring_word == 6) found_slot <= ring_q[31];
-          if (ring_word == 7) begin
-            if (SECURITY_ENABLED) begin
-              ctr_word <= 0;
-              state <= CTR_READ;
-            end else begin
-              finish(0);
-            end
-          end else begin
-            ring_word <= ring_word + 1'b1;
-            state <= RING_READ;
-          end
-        end
-        CTR_READ:  state <= CTR_COPY;
+        RING_COPY:
+        if (!last_word) state <= RING_READ;
+        else if (SECURITY_ENABLED) state <= CTR_READ;
+        else finish(0);
+        CTR_READ: state <= CTR_COPY;
         CTR_COPY:
-        if (ctr_word == 2) begin
-          finish(0);
-        end else begin
-          ctr_word <= ctr_word + 1'b1;
-          state <= CTR_READ;
-        end
+        if (last_counter) finish(0);
+        else state <= CTR_READ;
         SLOT_ISSUE: begin
           rx_slot_request_cpu <= !rx_slot_request_cpu;
           state <= SLOT_WAIT;
@@ -3424,7 +2998,6 @@ module sle_io_transport #(
               1, 2: begin
                 if (rx_slot_op_cpu == 1) begin
                   slot_acked[rx_slot_index_cpu] <= 1;
-                  if (!clearing) pop_result();
                 end else slot_released[rx_slot_index_cpu] <= 1;
                 rx_slot_op_cpu <= 3;
                 state <= SLOT_ISSUE;
@@ -3485,8 +3058,6 @@ module sle_io_transport #(
           // END_SESSION owns the unsubmitted TX candidates once all receipts
           // and RX reservations retire. Release their pins before key erasure
           // waits for an idle datapath; live transmission still gates CLEAR_WAIT.
-          frame_valid <= 0;
-          cipher_word <= 0;
           context_valid <= 0;
           owner_clear <= RESIDENT || owner_hold;
           state <= CLEAR_OWNER;
@@ -3502,9 +3073,7 @@ module sle_io_transport #(
             context_fail_release <= 0;
             finish(owner_only_erase ? 4'd2 : 4'd0);
           end
-        end else if ((!end_session || sec_stop_done) && (!RESIDENT || !mirror_wiping) &&
-                     !owner_hold && !private_busy && (!(clearing || security_revoke_wait) || !private_installed) &&
-                     tx_quiet && quiet_sync[1]) begin
+        end else if (clear_wait_done) begin
           if (context_release && !clearing) begin
             security_revoke_wait <= 0;
             context_fail_release <= 0;
@@ -3521,17 +3090,12 @@ module sle_io_transport #(
             stop_config_clear <= 0;
             context_valid <= 0;
             owner_slots <= 0;
-            frame_valid <= 0;
             freeze <= 0;
             clear_done <= 1;
             clearing <= 0;
             event_live <= 0;
             event_released <= 0;
             event_terminal <= 0;
-            oldest <= 0;
-            producer <= 0;
-            nonrx_count <= 0;
-            rx_count <= 0;
             fault_pending <= 0;
             fault_live <= 0;
             quarantined <= 0;
@@ -3554,6 +3118,7 @@ module sle_io_transport #(
         finish(1);
     end
   end
+  wire counters_ready, counters_cleared;
   if (SECURITY_ENABLED) begin : keys
     reg [63:0] session, epoch;
     reg [31:0] profile_gen;
@@ -3648,21 +3213,37 @@ module sle_io_transport #(
           .tx_direction(tx_direction)
       );
     end
-    assign private_context = {
-      protected_context[key_slot] && private_enabled,
-      profile_gen,
-      epoch,
-      session,
-      reference,
-      tx_direction,
-      rx_direction,
-      tx_counter,
-      rx_counter,
-      64'd0,
-      rx_iv,
-      128'd0,
-      rx_key
-    };
+    sle_io_sec_snapshots snapshots (
+        .s_axi_aclk(s_axi_aclk),
+        .s_axi_aresetn(s_axi_aresetn),
+        .event_formatted(event_formatted),
+        .active_context_valid(active_context_valid),
+        .active_slot(active_slot),
+        .context_valid(context_valid),
+        .final_counters_cpu(final_counters_cpu),
+        .sec_commit_valid(sec_commit_valid),
+        .commit_active(active_slot_onehot[sec_commit_slot]),
+        .sec_commit_slot(sec_commit_slot),
+        .sec_revoke_all(sec_revoke_all),
+        .sec_revoke_slot(sec_revoke_slot),
+        .counters_ready(counters_ready),
+        .counters_cleared(counters_cleared),
+        .sec_commit_rx_counter(sec_commit_rx_counter),
+        .sec_commit_tx_counter(sec_commit_tx_counter),
+        .protected_slot(protected_context[key_slot]),
+        .private_enabled(private_enabled),
+        .profile_gen(profile_gen),
+        .epoch(epoch),
+        .session(session),
+        .reference(reference),
+        .tx_direction(tx_direction),
+        .rx_direction(rx_direction),
+        .tx_counter(tx_counter),
+        .rx_counter(rx_counter),
+        .rx_iv(rx_iv),
+        .rx_key(rx_key),
+        .private_context(private_context)
+    );
   end else begin
     assign {key_slot, keys_ready, private_command_busy, sec_leaf_ready, sec_scope_bound} = 0;
     assign {private_context, private_busy, private_installed, private_enabled} = 0;
@@ -3675,51 +3256,6 @@ module sle_io_transport #(
     reg binding_saturated;
     reg [1:0] sk_mode[0:7];
     reg [7:0] tx_direction;
-    // One event writes both directions. COMMIT is the only reader and
-    // fetches one direction per clock while its slot is held stable.
-    (* ram_style = "distributed" *) reg [38:0] rx_snapshots[0:7], tx_snapshots[0:7];
-    reg [7:0] snapshot_valid, snapshot_dirty;
-    reg [2:0] wipe_slot;
-    wire store_snapshot = event_formatted && active_context_valid;
-    wire [7:0] stale_snapshot = snapshot_dirty & ~(snapshot_valid & context_valid);
-    wire wipe_snapshot = !store_snapshot && stale_snapshot[wipe_slot];
-    wire [2:0] snapshot_address = store_snapshot ? active_slot : wipe_slot;
-    always @(posedge s_axi_aclk) begin
-      if (store_snapshot || wipe_snapshot) begin
-        rx_snapshots[snapshot_address] <= store_snapshot ? final_counters_cpu[38:0] : 39'd0;
-        tx_snapshots[snapshot_address] <= store_snapshot ? final_counters_cpu[78:40] : 39'd0;
-      end
-      if (!s_axi_aresetn) begin
-        snapshot_valid <= 0;
-        snapshot_dirty <= 8'hff;
-        wipe_slot <= 0;
-      end else begin
-        snapshot_valid <= snapshot_valid & context_valid;
-        if (!store_snapshot) wipe_slot <= wipe_slot + 1'b1;
-        if (store_snapshot) begin
-          snapshot_valid[active_slot] <= 1;
-          snapshot_dirty[active_slot] <= 1;
-        end else if (wipe_snapshot) snapshot_dirty[wipe_slot] <= 0;
-      end
-    end
-
-    reg [1:0] counter_phase;
-    reg [38:0] counter_word, saved_rx_counter;
-    wire refreshing = store_snapshot && active_slot_onehot[sec_commit_slot];
-    always @(posedge s_axi_aclk) begin
-      if (!s_axi_aresetn || !sec_commit_valid || refreshing) begin
-        counter_phase <= 0;
-        counter_word <= 0;
-        saved_rx_counter <= 0;
-      end else if (counter_phase != 2) begin
-        counter_word <= counter_phase == 0 ? rx_snapshots[sec_commit_slot] :
-                                             tx_snapshots[sec_commit_slot];
-        if (counter_phase == 1) saved_rx_counter <= counter_word;
-        counter_phase <= counter_phase + 1'b1;
-      end
-    end
-    wire have_snapshot = snapshot_valid[sec_commit_slot] && context_valid[sec_commit_slot];
-    wire counters_ready = !refreshing && (!have_snapshot || counter_phase == 2);
     wire [511:0] slot_binding;
     wire [15:0] slot_sk_mode;
     wire [7:0] slot_bound, duplicate_connection;
@@ -3746,7 +3282,6 @@ module sle_io_transport #(
         sec_drained && !mirror_wiping && erase_return[1] == erase_request;
     assign sec_slot_issue = slot_clear_pending && sec_revoke_valid && !sec_revoke_all;
     assign sec_slot_clear_target = slot_clear_target;
-    wire counters_cleared = sec_revoke_all ? snapshot_dirty == 0 : !snapshot_dirty[sec_revoke_slot];
     wire data_cleared = revoke_current && counters_cleared &&
         (sec_revoke_all ? !owner_hold && !private_busy && !private_installed && !mirror_wiping &&
                            quiet_sync[1] : erase_complete);
@@ -3807,8 +3342,6 @@ module sle_io_transport #(
         !schedule_pending && !stop_inhibit && !event_live &&
         (!active_slot_onehot[sec_commit_slot] || (security_frames_ready && owner_ready));
     assign sec_commit_ready = commit_ack && !stop_inhibit;
-    assign sec_commit_rx_counter = have_snapshot ? saved_rx_counter : 39'd0;
-    assign sec_commit_tx_counter = have_snapshot ? counter_word : 39'd0;
     assign sec_commit_tx_direction = tx_direction[sec_commit_slot];
 
     wire aes_reset_n, aes_next, aes_ready, aes_result_valid;
@@ -3937,7 +3470,7 @@ module sle_io_transport #(
         .clear_cpu(clearing || erase_active_cpu || stop_config_clear || quarantined || !bound),
         .request_cpu(secure_offer_fire),
         .frame_cpu(bank_tag[load_bank]),
-        .generation_cpu(bank_generation[load_bank]),
+        .generation_cpu(load_generation),
         .switch_src(RESIDENT && switch_accepted),
         .candidate_meta(rx_candidate_meta_src[103:38]),
         .restored_meta(rx_candidate_restore_src[103:38]),

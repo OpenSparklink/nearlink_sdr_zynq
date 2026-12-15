@@ -110,6 +110,10 @@ def check(args, out):
     integration = HERE / "tb_rx_queue_control.sv"
     sources = [
         ROOT / "gateware/rtl/control/sle_pl_io_rx_control.v",
+        ROOT / "gateware/rtl/control/sle_pl_io_rx_phy_datapath.v",
+        ROOT / "gateware/rtl/control/sle_pl_io_rx_payload_ram.v",
+        ROOT / "gateware/rtl/control/sle_pl_io_rx_profile_check.v",
+        ROOT / "gateware/rtl/control/sle_pl_io_rx_window_arb.v",
         ROOT / "gateware/rtl/control/sle_pl_io_epoch_observer.v",
     ]
     sources += [ROOT / "gateware/rtl/phy" / n for n in PHY]
@@ -122,6 +126,7 @@ def check(args, out):
         ROOT / "gateware/rtl/phy" / name
         for name in (
             "sle_lmac_plain_owner.v",
+            "sle_lmac_context_store.v",
             "sle_lmac_rx_commit.v",
             "sle_lmac_tx_commit.v",
         )
@@ -157,7 +162,7 @@ def check(args, out):
                     raise RuntimeError("missing LMAC queue result or changed inputs")
                 result["modes"][str(binding)] = dict(checks=int(marker[1]), cycles=int(marker[2]))
             bram_top = "tb_context_owner_bram"
-            image = sim.compile(bram_top, [HERE / f"{bram_top}.sv", *lmac[:3]], strict=True)
+            image = sim.compile(bram_top, [HERE / f"{bram_top}.sv", *lmac[:4]], strict=True)
             bram_output = sim.simulate(image)
             if "PASS BRAM context owner:" not in bram_output or before != hashes(inputs):
                 raise RuntimeError("missing BRAM owner result or changed inputs")

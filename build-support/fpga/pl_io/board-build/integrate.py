@@ -156,6 +156,12 @@ def stage_io_transport(out, ft2_link, aes8_sources):
     (out / name).write_bytes(template.read_bytes())
     for name in (
         'transport',
+        'mmio_read',
+        'result_ring',
+        'tx_bank_store',
+        'event_fsm',
+        'sec_snapshots',
+        'time_window',
         'staging_ram',
         'coordinator',
         'retire',
@@ -186,7 +192,9 @@ def stage_io_transport(out, ft2_link, aes8_sources):
     for name in (
         'sle_lmac_context_mailbox.v',
         'sle_phy_lmac_tx.v',
+        'sle_phy_tx_wave_select.v',
         'sle_phy_reply_exec.v',
+        'sle_phy_reply_tx_history.v',
         'sle_phy_dac_stream.v',
         'sle_phy_dac_hold.v',
         'sle_phy_dac_boundary.v',
@@ -415,6 +423,7 @@ def main():
     rx_sources = RX_RTL + (FT2_LINK_RX_RTL if a.ft2_link else ())
     for phy_name in rx_sources + (
         'sle_lmac_plain_owner.v',
+        'sle_lmac_context_store.v',
         'sle_lmac_rx_commit.v',
         'sle_lmac_tx_commit.v',
     ):
@@ -439,10 +448,14 @@ def main():
             if name.endswith('.v') or name == 'LICENSE':
                 shutil.copy2(a.secure_aes8_source / name, dest / Path(name).name)
     shutil.copy2(control, dest / 'sle_pl_io_rx_control.v')
-    shutil.copy2(
-        ROOT / 'gateware/rtl/control/sle_pl_io_epoch_observer.v',
-        dest / 'sle_pl_io_epoch_observer.v',
-    )
+    for name in (
+        'sle_pl_io_epoch_observer.v',
+        'sle_pl_io_rx_phy_datapath.v',
+        'sle_pl_io_rx_payload_ram.v',
+        'sle_pl_io_rx_profile_check.v',
+        'sle_pl_io_rx_window_arb.v',
+    ):
+        shutil.copy2(ROOT / 'gateware/rtl/control' / name, dest)
     shutil.copy2(cdc, out / 'pl_io-ant/control_cdc.tcl')
     bd = out / 'projects/ant/system_bd.tcl'
     s = bd.read_text()

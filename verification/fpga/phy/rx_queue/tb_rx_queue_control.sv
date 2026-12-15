@@ -179,7 +179,7 @@ module tb_rx_queue_control #(
   task save_frozen;
     begin
       frozen_header = dut.phy_snapshot_cpu;
-      for (mi = 0; mi < 512; mi = mi + 1) frozen_ram[mi] = dut.phy_payload_ram[mi];
+      for (mi = 0; mi < 512; mi = mi + 1) frozen_ram[mi] = dut.i_payload_ram.phy_payload_ram[mi];
       freeze_window = 1;
     end
   endtask
@@ -187,7 +187,7 @@ module tb_rx_queue_control #(
     begin
       check(dut.phy_snapshot_cpu === frozen_header, "background copy preserves CPU header");
       for (mi = 0; mi < 512; mi = mi + 1)
-      check(dut.phy_payload_ram[mi] === frozen_ram[mi], "background copy preserves ALL CPU RAM");
+      check(dut.i_payload_ram.phy_payload_ram[mi] === frozen_ram[mi], "background copy preserves ALL CPU RAM");
     end
   endtask
   task reserve(input [1:0] slots);

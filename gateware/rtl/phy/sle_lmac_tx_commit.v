@@ -16,7 +16,7 @@
 module sle_lmac_tx_commit #(
     parameter integer ID_WIDTH = 256,
     parameter integer CONTEXT_COUNT = 1,
-    parameter RESIDENT_ERASE=0,
+    parameter RESIDENT_ERASE = 0,
     parameter integer BRAM_CONTEXT = 0,
     parameter integer SECURITY_COUNTERS = 1,
     parameter integer CHECK_DUPLICATE_IN_HW = 1
@@ -200,56 +200,30 @@ module sle_lmac_tx_commit #(
       initial $error("CONTEXT_COUNT must be in 1..8");
     end
     if (BRAM_CONTEXT && CONTEXT_COUNT > 1) begin : block_context
-      localparam SLOT_WIDTH = $clog2(CONTEXT_COUNT);
-      localparam SW_IDLE = 1'b0, SW_LOAD = 1'b1;
-      reg sw_state;
-      reg [SLOT_WIDTH-1:0] selected, sw_target;
-      reg [CONTEXT_COUNT-1:0] slot_initialized;
-      (* ram_style = "block" *) reg [SAVED_BITS-1:0] saved_ram[0:CONTEXT_COUNT-1];
-      reg [SAVED_BITS-1:0] saved_q;
-
-      assign context_slot = selected;
-      assign switch_pending = sw_state == SW_LOAD;
-      assign saved_state = slot_initialized[sw_target] ? saved_q : {SAVED_BITS{1'b0}};
-      wire [2:0] write_slot = clear_slot ? erase_slot : selected;
-      always @(posedge clk) begin
-        if (clear_slot || switch_start)
-          saved_ram[write_slot] <= clear_slot ? {SAVED_BITS{1'b0}} : current_state;
-        if (switch_start && !clear_slot)
-          saved_q <= saved_ram[context_switch_slot[SLOT_WIDTH-1:0]];
-      end
-      always @(posedge clk) begin
-        if (reset) begin
-          sw_state <= SW_IDLE;
-          selected <= 0;
-          slot_initialized <= 0;
-        end else if (clear_slot) slot_initialized[erase_slot] <= 0;
-        else if (switch_start) begin
-          sw_state <= SW_LOAD;
-          sw_target <= context_switch_slot[SLOT_WIDTH-1:0];
-          slot_initialized[selected] <= 1'b1;
-        end else if (switch_pending) begin
-          sw_state <= SW_IDLE;
-          if (context_switch_accept) selected <= sw_target;
-        end
-      end
-      if (CHECK_DUPLICATE_IN_HW) begin : directory
-        reg [ID_WIDTH-1:0] connection[0:CONTEXT_COUNT-1];
-        reg [CONTEXT_COUNT-1:0] occupied;
-        always @(posedge clk) begin
-          if (reset) occupied <= 0;
-          else if (install_accept) begin
-            occupied[selected]   <= 1'b1;
-            connection[selected] <= install_context;
-          end
-        end
-        wire [CONTEXT_COUNT-1:0] duplicate;
-        genvar i;
-        for (i = 0; i < CONTEXT_COUNT; i = i + 1) begin : identity
-          assign duplicate[i] = occupied[i] && i != selected && connection[i] == install_context;
-        end
-        assign duplicate_context = |duplicate;
-      end else assign duplicate_context = 1'b0;
+      sle_lmac_context_store #(
+          .WIDTH(SAVED_BITS),
+          .CONTEXT_COUNT(CONTEXT_COUNT),
+          .ID_WIDTH(ID_WIDTH),
+          .CHECK_DUPLICATE_IN_HW(CHECK_DUPLICATE_IN_HW),
+          .SNAPSHOT_INITIALIZED(0)
+      ) store (
+          .clk(clk),
+          .reset(reset),
+          .clear_slot(clear_slot),
+          .erase_slot(erase_slot),
+          .switch_start(switch_start),
+          .context_switch_slot(context_switch_slot),
+          .context_switch_accept(context_switch_accept),
+          .current_state(current_state),
+          .install_accept(install_accept),
+          .install_context(install_context),
+          .context_slot(context_slot),
+          .switch_pending(switch_pending),
+          .saved_state(saved_state),
+          .restore_empty(),
+          .restore_slot(),
+          .duplicate_context(duplicate_context)
+      );
     end else if (CONTEXT_COUNT > 1) begin : context_bank
       localparam SLOT_WIDTH = $clog2(CONTEXT_COUNT);
       reg [SAVED_BITS-1:0] saved[0:CONTEXT_COUNT-1];

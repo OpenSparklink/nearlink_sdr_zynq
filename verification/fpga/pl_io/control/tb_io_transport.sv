@@ -744,7 +744,7 @@ module tb_io_transport #(
         if ((value & mask) === expected) return;
       end
       $fatal(1, "poll %h got %h expected %h cmd %d state %d execution %d coord %d", addr, value,
-             expected, token, io.state, io.execution, io.coordinator.state);
+             expected, token, io.state, io.events.execution, io.coordinator.state);
     end
   endtask
   task rx_command(input [7:0] op, input [7:0] code = 0);
@@ -1190,7 +1190,7 @@ module tb_io_transport #(
       for (integer i = 0; i < 512; i++) desc[4+i] = payload_word(i);
       submit(516);
       @(negedge s_axi_aclk);
-      io.next_seq = 16'hffff;
+      io.results.next_seq = 16'hffff;
       target_time = abs_now32_src + 3500;
       end_at = target_time + 67500;
       desc[0] = 'h32454c53;
@@ -1408,9 +1408,9 @@ module tb_io_transport #(
       end
       put_frame(0, 1, 0, 'h21, DAC_CHECK ? LOCAL_PLAIN_BYTES : corrupt_tag ? 3 : 4);
       // AES-CCM-4 oracle for QRST, TX direction 1, initial counter and IV zero, one zero AAD octet.
-      if (!DAC_CHECK && (io.payload[0] !== (corrupt_tag ? 32'h557a82ff : 32'h447a82ff) ||
-          io.payload[1] !== (corrupt_tag ? 32'h00a17728 : 32'h3adc838e)))
-        $fatal(1, "sealed bytes %h %h", io.payload[0], io.payload[1]);
+      if (!DAC_CHECK && (io.banks.payload[0] !== (corrupt_tag ? 32'h557a82ff : 32'h447a82ff) ||
+          io.banks.payload[1] !== (corrupt_tag ? 32'h00a17728 : 32'h3adc838e)))
+        $fatal(1, "sealed bytes %h %h", io.banks.payload[0], io.banks.payload[1]);
       $display("PASS direct commit, in-place upgrade and CCM TX wire bytes");
       // The independent peer can encode while the second local bank seals.
       if (!TX_PLAIN_BYTES) generate_peer();
@@ -1523,7 +1523,7 @@ module tb_io_transport #(
         release io.sec_aes_idle;
       end
     join
-    if ({io.payload[1], io.payload[0]} !== TX_COUNTER_1) $fatal(1, "upgraded TX nonce");
+    if ({io.banks.payload[1], io.banks.payload[0]} !== TX_COUNTER_1) $fatal(1, "upgraded TX nonce");
   endtask
   task check_first_install;
     wr('h3000, '1, 2);
@@ -1560,7 +1560,7 @@ module tb_io_transport #(
       event_result(122 + event_num, 1, 'h21);
       check_reload = 0;
       if (reload_bytes != 8 || takes - before_takes != 312 + 8*32 + 96 ||
-          io.bank_seed[0] !== 77 + event_num || rx_lmac_counters_src !== {40'd1,40'd0} ||
+          io.banks.bank_seed[0] !== 77 + event_num || rx_lmac_counters_src !== {40'd1,40'd0} ||
           seal_jobs != 1)
         $fatal(
             1,
@@ -1580,7 +1580,7 @@ module tb_io_transport #(
     put_security(2, 3, 7);
     put_context(0, 31, 1, 255, 1);
     put_frame(0, 1, 1, 'h21);
-    if ({io.bank_secure[0], io.bank_wire_len[0]} !== 0) $fatal(1, "empty TX gained MIC");
+    if ({io.banks.bank_secure[0], io.banks.bank_wire_len[0]} !== 0) $fatal(1, "empty TX gained MIC");
     generate_peer(0);
     before_takes = takes;
     put_event(2, 124, 0);
@@ -1623,9 +1623,9 @@ module tb_io_transport #(
     put_context(0, 31, 1, 255, 1);
     put_frame(0, 1, 0, 'h21);
     put_frame(1, 1, 0, 'h22);
-    if (io.frame_valid !== 3 || io.bank_secure !== 3 || io.bank_wire_len[0] !== 8 ||
-        io.bank_wire_len[1] !== 8 || {io.payload[1],io.payload[0]} !== TX_COUNTER_0 ||
-        {io.payload[513],io.payload[512]} !== TX_COUNTER_1 ||
+    if (io.frame_valid !== 3 || io.banks.bank_secure !== 3 || io.banks.bank_wire_len[0] !== 8 ||
+        io.banks.bank_wire_len[1] !== 8 || {io.banks.payload[1],io.banks.payload[0]} !== TX_COUNTER_0 ||
+        {io.banks.payload[513],io.banks.payload[512]} !== TX_COUNTER_1 ||
         rx_lmac_counters_src !== {40'd2,40'd0})
       $fatal(1, "two sealed frame banks");
     // Probe the public 64-bit interface while both 16-bit FRAMEs are live.
@@ -1692,7 +1692,7 @@ module tb_io_transport #(
   wire [7:0] wire_probe, history_probe;
   reg [(LONG_TX ? 14 : 11):0] scrub_probe;
   if (SECURE) begin
-    assign slot_b_wire = {io.payload[1025], io.payload[1024]};
+    assign slot_b_wire = {io.banks.payload[1025], io.banks.payload[1024]};
     assign key_probe = io.keys.direct.lifecycle.records[scrub_probe[4:0]];
     assign selected_counter = rx.i_phy_queue.retained.lmac.owner.tx.current_counter_r;
     assign wire_probe = rx.i_phy_queue.retained.lmac.secure.crypto.tx.cache.mem[scrub_probe];
@@ -1703,7 +1703,7 @@ module tb_io_transport #(
     put_security();
     put_context(0, 31, 1, 255, 1);
     private_frame(0, 7);
-    if ({io.payload[1], io.payload[0]} !== TX_COUNTER_0) $fatal(1, "slot A CCM");
+    if ({io.banks.payload[1], io.banks.payload[0]} !== TX_COUNTER_0) $fatal(1, "slot A CCM");
     put_event(1, 122, 0);
     event_result(122, 1, 'h21);
     switch_slot(1, 0);
@@ -1735,8 +1735,8 @@ module tb_io_transport #(
         $fatal(1, "slot B MIC rejection");
     end
     switch_slot(0, 31);
-    if(rx_lmac_counters_src!=={40'd1,40'd0} || io.bank_generation[0]!==7 ||
-       io.physical_slot[0]!==1 || rx_lmac_current_sn_src!==0 || rx_lmac_expected_nesn_src!==0)
+    if(rx_lmac_counters_src!=={40'd1,40'd0} || io.banks.bank_generation[0]!==7 ||
+       io.banks.physical_slot[0]!==1 || rx_lmac_current_sn_src!==0 || rx_lmac_expected_nesn_src!==0)
       $fatal(1, "slot A restore");
     check_reload = 1;
     reload_bytes = 0;
@@ -1779,7 +1779,7 @@ module tb_io_transport #(
         if (wire_probe !== 0) $fatal(1, "long ciphertext residue %0d", j);
       end
     end
-    for (integer i = 0; i < 1024; i++) if (io.payload[i] !== 0) $fatal(1, "mirror residue %d", i);
+    for (integer i = 0; i < 1024; i++) if (io.banks.payload[i] !== 0) $fatal(1, "mirror residue %d", i);
     if (inactive_erase) switch_slot(0, 0);
     put_context(1, 31, 1, 255, 0, 0, 2);
     switch_slot(1, 47);
@@ -1841,7 +1841,7 @@ module tb_io_transport #(
     end_binding(3);
     poll('h2a4, 'h1ff, 'h110);
     switch_slot(0, 31);
-    if(io.frame_valid!==1 || io.bank_generation[0]!==19 || rx_lmac_counters_src!=={40'd1,40'd0})
+    if(io.frame_valid!==1 || io.banks.bank_generation[0]!==19 || rx_lmac_counters_src!=={40'd1,40'd0})
       $fatal(1, "refused end-session mutated the outgoing frame");
     $display("PASS rejected END_SESSION during switch retains old slot");
   endtask
@@ -1871,7 +1871,7 @@ module tb_io_transport #(
     put_security(4, 7, 9, 1, 0, 32);
     put_context(0, 32, 1, 255, 1);
     put_frame(0, 1, 0, 'h21);
-    if ({io.payload[1],io.payload[0]} !== 64'h218b452a2dadbebd ||
+    if ({io.banks.payload[1],io.banks.payload[0]} !== 64'h218b452a2dadbebd ||
         rx_lmac_counters_src !== {40'd10,40'd7})
       $fatal(1, "fresh connection key/IV/counter");
     $display(
@@ -2115,7 +2115,7 @@ module tb_io_transport #(
     if (!io.bound || io.mode != 5 || !rx.owner_epoch_valid_cpu || epoch_src != EPOCH ||
         base_src != initial_base || now_src <= initial_now || !rx.phy_enabled_src ||
         rx_ft2_link_cpu != ft2 || rx_link_rate_cpu != rate || rx_ft1_a2_16_cpu != (profile == 3) ||
-        (ft2 && rx_ft2_lid_cpu != link[23:0]) || io.physical_valid != 0 ||
+        (ft2 && rx_ft2_lid_cpu != link[23:0]) || io.banks.physical_valid != 0 ||
         reconfig_pulses != previous_pulses + 1)
       $fatal(1, "reconfigure lost retained session or PHY %h", link);
   endtask
@@ -2261,7 +2261,7 @@ module tb_io_transport #(
       // An old DAC job accepted before ARM still owns a physical reference.
       // Its target is after the PHY instant, so it must never take a sample.
       put_event(4, 141, 0);
-      wait (io.execution == io.EV_RUN);
+      wait (io.events.execution == io.events.EV_RUN);
       arm_instant(ft2_profile, 128);
       read_instant(4, 3);
       if (instant_changes != 0 || takes != before_takes)
@@ -2321,7 +2321,7 @@ module tb_io_transport #(
 
     arm_instant(ft2_profile, 64000);
     put_frame(0, 1, 0, 'h21);
-    original_wire = {io.payload[1], io.payload[0]};
+    original_wire = {io.banks.payload[1], io.banks.payload[0]};
     put_event(4, 131, 0);
     event_result(131, 1, 'h21);
     check_dac_frame(PEER_PLAIN_BYTES + 4, PEER_PLAIN_BYTES + 4);
@@ -2338,12 +2338,12 @@ module tb_io_transport #(
     put_event(4, 133, 0, 77, 1);
     planned_origin = 0;
     read_instant(2, ft2_profile, 1);
-    if (instant_changes != 1 || io.physical_valid != 0 || !rx_ft2_link_src ||
+    if (instant_changes != 1 || io.banks.physical_valid != 0 || !rx_ft2_link_src ||
         rx_link_rate_src != 2 || rx_ft2_pilot4_src !== pilot4 ||
         io.active_slot != 0 || rx_lmac_connection_src != 31 || epoch_src != EPOCH ||
         base_src != initial_base || rx_lmac_security_src !== installed_security ||
         rx_lmac_counters_src !== {40'd1, 40'd1} || rx_lmac_state_src[3:0] !== link_bits ||
-        {io.payload[1], io.payload[0]} !== original_wire)
+        {io.banks.payload[1], io.banks.payload[0]} !== original_wire)
       $fatal(1, "upshift changed the context, security or candidate");
     planned_origin = instant_start[31:0];
     put_event(4, 134, 0);
@@ -2353,9 +2353,9 @@ module tb_io_transport #(
 
     arm_instant(3, 8000, 1, ft2_profile);
     read_instant(2, 3, 1);
-    if (instant_changes != 2 || io.physical_valid != 0 || rx_ft2_link_src ||
+    if (instant_changes != 2 || io.banks.physical_valid != 0 || rx_ft2_link_src ||
         !rx_ft1_a2_16_cpu || rx_link_rate_src != 3 || rx_lmac_security_src !== installed_security ||
-        rx_lmac_counters_src !== {40'd1, 40'd1} || {io.payload[1], io.payload[0]} !== original_wire)
+        rx_lmac_counters_src !== {40'd1, 40'd1} || {io.banks.payload[1], io.banks.payload[0]} !== original_wire)
       $fatal(1, "downshift changed the context, security or candidate");
     planned_origin = instant_start[31:0];
     put_event(4, 136, 0);
@@ -2518,12 +2518,12 @@ module tb_io_transport #(
                                input logic [39:0] rx_counter_after = 40'd1,
                                input logic [7:0] tx_counter_high = 0);
     reg [79:0] counters;
-    if (io.frame_valid !== 1 || io.bank_secure[0] || io.payload[0] !== 6)
+    if (io.frame_valid !== 1 || io.banks.bank_secure[0] || io.banks.payload[0] !== 6)
       $fatal(1, "early security commit changed the retained plaintext start");
     counters = rx_lmac_counters_src;
     put_event(1, 119, 0);
     event_result(119, 1, 'h21);
-    if (io.bank_wire_len[0] !== 3 || rx_lmac_counters_src !== counters)
+    if (io.banks.bank_wire_len[0] !== 3 || rx_lmac_counters_src !== counters)
       $fatal(1, "plaintext start retransmission changed wire length or counters");
     put_frame(1, 1, 1, 'h22);
     peer_ccm_short = first_protected_rx;
@@ -2610,7 +2610,7 @@ module tb_io_transport #(
       $fatal(1, "active commit did not install the derived SK/IV");
     receive_first_protected(first_protected_rx, 40'h100000007, 8'h02);
     put_frame(0, 1, 0, 'h21);
-    if ({io.payload[1], io.payload[0]} !== wire_expected)
+    if ({io.banks.payload[1], io.banks.payload[0]} !== wire_expected)
       $fatal(1, "shared AES8 CCM did not use the derived session key");
     put_event(1, 120, 0);
     event_result(120, 1, 'h21);
@@ -3043,7 +3043,7 @@ module tb_io_transport #(
       wait (dma_memory.b_pending && dma_memory.rx_write);
       rx_before = dma_memory.rx_commits;
       cq_before = dma_memory.cq_commits;
-      ring_off  = io.oldest * 8;
+      ring_off  = io.results.oldest * 8;
       repeat (50) @(posedge s_axi_aclk);
       if (io.slot_released != 0 || dma_memory.cq_commits != cq_before ||
           dma_memory.rx_commits != rx_before)
@@ -3075,14 +3075,14 @@ module tb_io_transport #(
           dma_receipt[3] !== streamed_header[3])
         $fatal(1, "DMA RX slot header ABI");
       for (int i = 0; i < 8; i++)
-      if (dma_receipt[4+i] !== io.result_ring[ring_off+i]) $fatal(1, "RX result word %d", i);
+      if (dma_receipt[4+i] !== io.results.result_ring[ring_off+i]) $fatal(1, "RX result word %d", i);
       if ({dma_receipt[12],dma_receipt[13],dma_receipt[14]} !==
-          {io.result_ring[512+ring_off+0],io.result_ring[512+ring_off+1],io.result_ring[512+ring_off+2]})
+          {io.results.result_ring[512+ring_off+0],io.results.result_ring[512+ring_off+1],io.results.result_ring[512+ring_off+2]})
         $fatal(1, "RX completion counters differ from fetched counters");
       if (!secure_case && {dma_receipt[12], dma_receipt[13], dma_receipt[14]} !== 96'd0)
         $fatal(1, "plaintext RX receipt exposed counters");
-      if (secure_case && (dma_receipt[12] !== io.result_ring[512+ring_off+0] ||
-          dma_receipt[13] !== io.result_ring[512+ring_off+1] || dma_receipt[14] !== io.result_ring[512+ring_off+2] ||
+      if (secure_case && (dma_receipt[12] !== io.results.result_ring[512+ring_off+0] ||
+          dma_receipt[13] !== io.results.result_ring[512+ring_off+1] || dma_receipt[14] !== io.results.result_ring[512+ring_off+2] ||
           dma_receipt[12] !== 1 || dma_receipt[14][31] !== 1))
         $fatal(1, "RX counters %h %h %h", dma_receipt[12], dma_receipt[13], dma_receipt[14]);
       for (int i = 0; i < n; i++) begin
@@ -3410,7 +3410,7 @@ module tb_io_transport #(
     wr('h068, 1, 2);
     expect_word('h2000, 0);
     expect_word('h180, 'h32544c53);
-    expect_word('h184, io.snap_now[31:0]);
+    expect_word('h184, io.time_window.snap_now[31:0]);
     expect_word('h088, 0);
     expect_word('h188, now_src[63:32]);
     expect_word('h18c, base_src[31:0]);
@@ -3565,12 +3565,12 @@ module tb_io_transport #(
       $fatal(
           1,
           "secure timeout command=%d state=%d execution=%d coordinator=%d arm=%d crypto=%b frame=%b count=%d",
-          token, io.state, io.execution, io.coordinator.state, io.reply_executor.state,
+          token, io.state, io.events.execution, io.coordinator.state, io.reply_executor.state,
           rx.i_phy_queue.crypto_idle, io.frame_valid, peer_count);
     end
   initial begin
     #(PUBLIC_PAIRING ? 250000000 : 60000000);
-    $fatal(1, "timeout state %d exec %d token %d", io.state, io.execution, token);
+    $fatal(1, "timeout state %d exec %d token %d", io.state, io.events.execution, token);
   end
 endmodule
 

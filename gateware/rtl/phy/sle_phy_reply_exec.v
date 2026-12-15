@@ -88,9 +88,6 @@ module sle_phy_reply_exec #(
   localparam [2:0] IDLE = 0, ARMED = 1, TRACK = 2, DECIDE = 3, FIRED = 4, DONE = 5, WAIT_OWNER = 6;
   localparam [3:0] NONE=0, FLIP=1, BASE=2, MISMATCH=3, EXPIRED=4, CANCEL=5,
                    BAD_EPOCH=6, NO_TIME=7, ARM_REJECT=8;
-  localparam [31:0] MASK_PAD = SELF_MASK_TAIL_PAIRS < 0 ? 0 : SELF_MASK_TAIL_PAIRS + 8;
-  localparam [31:0] AGE_FIRST = MASK_PAD + 32'd268435457;
-  localparam [31:0] AGE_LAST = MASK_PAD + 32'h7fffffff;
   reg [EPOCH_WIDTH-1:0] active_epoch;
   reg [31:0] origin, win_lo32, win_hi32, expire32;
   reg [7:0] tag;
@@ -117,35 +114,10 @@ module sle_phy_reply_exec #(
   wire context_open = state == ARMED || active_job;
   wire publication_open = state == ARMED || state == TRACK || state == DECIDE;
   wire live_epoch = epoch_valid && active_epoch == epoch && origin == source_base32;
-  wire other_take = OTHER_TX_ENABLE && tx_other_take;
-  wire any_take = tx_reply_take || other_take;
-  wire blocking_take = tx_reply_take || (other_take && !allow_self);
-
-  reg reply_seen, history_live, history_bad;
-  wire other_seen;
-  reg [31:0] reply_hi32, previous_abs;
-  (* use_dsp = "yes" *) wire [31:0] take_hi;
   wire fast_clock = MULTIRATE && (|rate || (FT2_ENABLE && ft2));
-  assign take_hi = abs_now32 + (fast_clock ? (MASK_PAD << 2) : MASK_PAD);
-  // gap = (abs_now + pad) - old_hi. Its sign decides whether a take
-  // extends the horizon. Aging compares the same gap with the translated
-  // inclusive interval for signed(abs_now - old_hi) > 2^28.
-  (* use_dsp = "yes" *) wire [31:0] reply_gap;
-  assign reply_gap = take_hi - reply_hi32;
-  function aged(input [31:0] gap, input fast);
-    reg [31:0] lo, hi;
-    begin
-      lo   = fast ? (MASK_PAD << 2) + 32'd268435457 : AGE_FIRST;
-      hi   = fast ? (MASK_PAD << 2) + 32'h7fffffff : AGE_LAST;
-      aged = lo <= hi ? gap >= lo && gap <= hi : gap >= lo || gap <= hi;
-    end
-  endfunction
-  (* use_dsp = "yes" *) wire [31:0] rollback_diff;
-  assign rollback_diff = abs_now32 - previous_abs;
-  wire history_fault = ((history_live || any_take) && !abs_valid) ||
-                       (history_live && rollback_diff[31]);
-  wire unknown_block = SELF_MASK_TAIL_PAIRS < 0 && (reply_seen || tx_reply_take ||
-                        (!arm_allow_self && (other_seen || other_take)));
+  wire blocking_take, unknown_block, history_fault, history_bad;
+  wire reply_seen, other_seen, mask_active, raw_blocked;
+  wire [31:0] reply_hi32, relative_mask, relative_abs;
   (* use_dsp = "yes" *) wire [31:0] bad_window_diff;
   assign bad_window_diff = arm_win_hi32 - arm_win_lo32;
   wire [2:0] load_error = active_job || tx_reply_busy ? 4 :
@@ -155,21 +127,33 @@ module sle_phy_reply_exec #(
                          arm_epoch == 0 || history_bad || history_fault ? 3 :
                          unknown_block ? 5 : 0;
   wire new_arm = arm_load && !arm_cancel && load_error == 0;
-  always @(posedge clk) begin
-    if (rst) begin
-      reply_seen   <= 0;
-      history_live <= 0;
-      history_bad  <= 0;
-    end else begin
-      if (history_fault) history_bad <= 1;
-      if (new_arm || any_take) history_live <= 1;
-      if (tx_reply_take) begin
-        reply_seen <= 1;
-        if (!reply_seen || !reply_gap[31]) reply_hi32 <= take_hi;
-      end else if (SELF_MASK_TAIL_PAIRS >= 0 && aged(reply_gap, fast_clock)) reply_seen <= 0;
-    end
-    previous_abs <= abs_now32;
-  end
+  sle_phy_reply_tx_history #(
+      .SELF_MASK_TAIL_PAIRS(SELF_MASK_TAIL_PAIRS),
+      .OTHER_TX_ENABLE(OTHER_TX_ENABLE)
+  ) tx_history (
+      .clk(clk),
+      .rst(rst),
+      .new_arm(new_arm),
+      .arm_allow_self(arm_allow_self),
+      .allow_self(allow_self),
+      .fast_clock(fast_clock),
+      .abs_valid(abs_valid),
+      .abs_now32(abs_now32),
+      .source_base32(source_base32),
+      .tx_reply_take(tx_reply_take),
+      .tx_other_take(tx_other_take),
+      .blocking_take(blocking_take),
+      .unknown_block(unknown_block),
+      .history_fault(history_fault),
+      .history_bad(history_bad),
+      .reply_seen(reply_seen),
+      .reply_hi32(reply_hi32),
+      .other_seen(other_seen),
+      .mask_active(mask_active),
+      .raw_blocked(raw_blocked),
+      .relative_mask(relative_mask),
+      .relative_abs(relative_abs)
+  );
 
   // Bound a signed modular difference for comparisons with the four small
   // offsets from the beat leader. In particular, a window can bisect a beat.
@@ -192,43 +176,9 @@ module sle_phy_reply_exec #(
   (* use_dsp = "yes" *) wire [31:0] neg_bin;
   assign neg_bin = (group_tag[3] ? 32'd0 : ft1_1m_16 ? 32'd64 : 32'd16) -
                   (ft1_1m_16 ? {agg_hdr_sync32[31:6], 6'b0} : {agg_hdr_sync32[31:4], 4'b0});
-  wire [4:0] rotation = {group_tag[4] ^ !group_tag[3], 4'b0};
-  wire bypass_other = new_arm ? arm_allow_self : allow_self;
-  wire [31:0] mask_hi;
-  // A shared DAC reports every take on tx_reply_take. Elide the independent
-  // history at elaboration so its aging feedback cannot survive a tied-low input.
-  if (OTHER_TX_ENABLE) begin : other_tx_history
-    reg seen, latest_other;
-    reg  [31:0] other_hi32;
-    (* use_dsp = "yes" *)wire [31:0] other_gap;
-    assign other_gap  = take_hi - other_hi32;
-    assign other_seen = seen;
-    wire use_other = !bypass_other && seen && (!reply_seen || latest_other);
-    assign mask_hi = use_other ? other_hi32 : reply_hi32;
-    always @(posedge clk) begin
-      if (any_take) latest_other <= other_take;
-      if (rst) seen <= 0;
-      else if (other_take) begin
-        seen <= 1;
-        if (!seen || !other_gap[31]) other_hi32 <= take_hi;
-      end else if (SELF_MASK_TAIL_PAIRS >= 0 && aged(other_gap, fast_clock)) seen <= 0;
-    end
-  end else begin : shared_tx_history
-    assign other_seen = 1'b0;
-    assign mask_hi = reply_hi32;
-  end
-  reg mask_active, raw_blocked;
-  (* use_dsp = "yes" *) reg [31:0] relative_mask, relative_abs;
-  reg [31:0] event_now;
-  // Cross the same raw verdict edge as the decoder. Capturing the bounds in
-  // source coordinates leaves only one wide subtract per bound after the mux.
-  always @(posedge clk) begin
-    mask_active <= reply_seen || (!bypass_other && other_seen);
-    raw_blocked <= tx_reply_take || (other_take && !bypass_other);
-    relative_mask <= mask_hi - source_base32;
-    relative_abs <= abs_now32 - source_base32;
-    event_now <= now32;
-  end
+  wire [ 4:0] rotation = {group_tag[4] ^ !group_tag[3], 4'b0};
+  reg  [31:0] event_now;
+  always @(posedge clk) event_now <= now32;
   (* use_dsp = "yes" *) wire [31:0] lower_diff, upper_diff, mask_diff, now_diff, abs_diff;
   assign lower_diff = win_lo32 + neg_bin;
   assign upper_diff = win_hi32 + neg_bin;

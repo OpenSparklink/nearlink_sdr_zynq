@@ -34,6 +34,17 @@ RX_QUEUE = [
     'sle_phy_rx_payload_store.v',
     'sle_phy_rx_frame_queue.v',
 ]
+RX_CONTROL = [
+    CONTROL / 'sle_pl_io_rx_control.v',
+    CONTROL / 'sle_pl_io_rx_phy_datapath.v',
+    CONTROL / 'sle_pl_io_rx_payload_ram.v',
+    CONTROL / 'sle_pl_io_rx_profile_check.v',
+    CONTROL / 'sle_pl_io_rx_window_arb.v',
+]
+TX_PHY = [
+    RTL / 'sle_phy_tx_wave_select.v',
+    RTL / 'sle_phy_reply_tx_history.v',
+]
 PHY = [
     'sle_phy_lag1.v',
     'sle_phy_fm_discriminator.v',
@@ -41,6 +52,7 @@ PHY = [
     'sle_phy_rx_frame_chain.v',
     *RX_QUEUE,
     'sle_lmac_plain_owner.v',
+    'sle_lmac_context_store.v',
     'sle_lmac_rx_commit.v',
     'sle_lmac_tx_commit.v',
 ]
@@ -50,7 +62,7 @@ def control_check(sim):
     observer = CONTROL / 'sle_pl_io_epoch_observer.v'
     image = sim.compile('tb_epoch_observer', [HERE / 'tb_epoch_observer.sv', observer])
     sim.simulate(image, marker='PASS_EPOCH_OBSERVER')
-    sources = [CONTROL / 'sle_pl_io_rx_control.v', observer, *(RTL / name for name in PHY)]
+    sources = [*RX_CONTROL, observer, *(RTL / name for name in PHY)]
     inputs = [
         *sources,
         *RX_HEADERS,
@@ -310,6 +322,14 @@ def transport(sim, args):
     flags = ['-g2005-sv', *(arg for folder in folders for arg in ('-y', str(folder)))]
     sources = [
         *aes,
+        *RX_CONTROL,
+        *TX_PHY,
+        CONTROL / 'sle_io_mmio_read.v',
+        CONTROL / 'sle_io_result_ring.v',
+        CONTROL / 'sle_io_tx_bank_store.v',
+        CONTROL / 'sle_io_event_fsm.v',
+        CONTROL / 'sle_io_sec_snapshots.v',
+        CONTROL / 'sle_io_time_window.v',
         *(RTL / name for name in PHY),
         CONTROL / 'sle_sec_regs.v',
         CONTROL / 'sle_sec_dispatch.v',
@@ -358,13 +378,18 @@ def transport(sim, args):
 
         reply = sim.compile(
             'tb_reply_exec',
-            [*(RTL / name for name in FRAME_RX), FPGA / 'phy/reply/tb_reply_exec.sv'],
+            [*TX_PHY, *(RTL / name for name in FRAME_RX), FPGA / 'phy/reply/tb_reply_exec.sv'],
             flags=flags,
         )
         run(reply)
         queue = sim.compile(
             'tb_sec_rx_queue',
-            [*aes, *(RTL / name for name in RX_QUEUE), SEC / 'tb_sec_rx_queue.sv'],
+            [
+                *aes,
+                RTL / 'sle_lmac_context_store.v',
+                *(RTL / name for name in RX_QUEUE),
+                SEC / 'tb_sec_rx_queue.sv',
+            ],
             flags=flags,
             parameters=dict(RESIDENT_CACHE=1, FAST_AES=1),
         )

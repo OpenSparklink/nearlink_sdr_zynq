@@ -362,21 +362,11 @@ module sle_pl_io_rx_control #(
                           GROUP_AGGREGATE && SECURITY && RX_LMAC && TX_LMAC && RX_RESERVATIONS;
   localparam FT1_A2_16 = MULTIRATE_LINK && GROUP_AGGREGATE && RX_LMAC && TX_LMAC && RX_RESERVATIONS;
   localparam PHY_RECONFIG_CAPABLE = FT2_ACTIVE || FT1_A2_16;
+  wire [31:0] capabilities_cpu;
+  wire legal_phy_write, mb_ft2_cpu, mb_ft1_a2_16_cpu;
+  wire [1:0] mb_ft2_rate_cpu;
   // Publish the new LID with its captured ACK, then retain it before the
   // next command can replace the CPU mailbox. Failed commands keep the old LID.
-  function [1:0] ft2_rate(input [1:0] select_rate);
-    case (select_rate)
-      1: ft2_rate = 0;  // 1 Msym/s
-      2: ft2_rate = 2;  // 4 Msym/s
-      default: ft2_rate = 1;  // legacy 2 Msym/s
-    endcase
-  endfunction
-  function ft2_link_config(input [31:0] link);
-    ft2_link_config = FT2_ACTIVE && link[29:28] == 3 && link[25:24] == 1 && link[31:30] != 3;
-  endfunction
-  function ft1_a2_16_config(input [31:0] link);
-    ft1_a2_16_config = FT1_A2_16 && link[31:24] == 8'h2d;
-  endfunction
   reg ft2_enable_ack_cpu, ft2_disable_ack_cpu;
   reg [1:0] ft2_committed_rate_cpu, ft2_rate_src;
   reg [23:0] ft2_committed_lid_cpu, connected_lid_cpu;
@@ -389,15 +379,13 @@ module sle_pl_io_rx_control #(
   function [3:0] timed_phy_mode(input [1:0] target);
     timed_phy_mode = target[0] ? {3'b110, target[1]} : 4'd11;
   endfunction
-  wire mb_ft2_cpu = ft2_link_config(mb_phy_link_cpu);
   wire ft2_commit_cpu = ft2_enable_ack_cpu && ack_word_cpu[7:0] == OK;
   assign rx_ft2_lid_cpu   = ft2_commit_cpu ? mb_phy_link_cpu[23:0] : ft2_committed_lid_cpu;
   assign rx_ft1_a2_16_cpu = FT1_A2_16 && current_phy_mode_cpu == 4'd11;
   assign rx_ft2_link_cpu  = FT2_ACTIVE && current_phy_mode_cpu[3:2] == 2'b11;
   wire [2:0] fast_mode_cpu = MULTIRATE ? current_phy_mode_cpu[2:0] : 0;
-  assign rx_link_rate_cpu = rx_ft2_link_cpu ? (ft2_commit_cpu ? ft2_rate(
-      mb_phy_link_cpu[31:30]
-  ) : ft2_committed_rate_cpu) :
+  assign rx_link_rate_cpu = rx_ft2_link_cpu ?
+      (ft2_commit_cpu ? mb_ft2_rate_cpu : ft2_committed_rate_cpu) :
       MULTIRATE_LINK && (current_phy_mode_cpu[3] || fast_mode_cpu == 3) ? fast_mode_cpu[1:0] : 0;
   wire fast_read_cpu = MULTIRATE_RX && (current_phy_mode_cpu == 1 || current_phy_mode_cpu == 2);
   assign rx_fast_exclusive_cpu = fast_read_cpu ||
@@ -405,12 +393,8 @@ module sle_pl_io_rx_control #(
   // Only selected header fields cross as a held bundle. Payload ownership passes
   // through the same request/ACK handshake, in a simple dual-clock RAM.
   reg [767:0] phy_snapshot_src, phy_snapshot_cpu;
-  (* ram_style="block" *) reg [31:0] phy_payload_ram[0:511];
-  reg phy_ram_we_src;
-  reg snapshot_scrub, snapshot_destroyed;
-  reg [8:0] snapshot_scrub_address;
+  wire phy_ram_we_src, snapshot_scrub, snapshot_destroyed;
   (* ASYNC_REG = "TRUE" *) reg [1:0] snapshot_scrub_cpu;
-  wire queue_groups_drained_src;
   wire [23:0] phy_input_last_low;
   wire queue_lmac_quiet;
   wire source_anchor_load;
@@ -424,111 +408,16 @@ module sle_pl_io_rx_control #(
   end
   wire source_secure = rx_lmac_security_src[720];
   wire source_destroy = rx_lmac_destroy_src;
-  wire source_bidir = rx_lmac_bidirectional_src;
-  wire [3:0] queue_credit_token;
-  wire [1:0] queue_credit_mask, queue_reservation_ok;
-  assign rx_credit_token_queue = queue_credit_token;
-  assign rx_credit_token_src = queue_credit_token;
-  assign rx_credit_mask_src = queue_credit_mask;
-  assign rx_reservation_ok_src = queue_reservation_ok;
-  wire queue_observation_self;
-  assign rx_observation_self_src = queue_observation_self;
   wire queue_host_drained_src, queue_host_transport_idle;
-  wire queue_reserve_request, queue_reserve_ready, queue_reserve_done;
-  wire [3:0] queue_reserve_token, queue_observation_token;
-  wire [1:0] queue_reserve_mask, queue_retire;
-  wire [31:0] queue_window_open, queue_window_close;
-  wire event_bridge_idle;
-  wire [63:0] queue_event_epoch;
-  assign rx_event_epoch_queue = queue_event_epoch;
-  wire take_source_drained;
-  wire source_rx_admission = rx_reservation_enable_src;
+  wire queue_reserve_request, queue_reserve_ready;
+  wire [1:0] queue_retire;
+  assign rx_credit_token_queue = rx_credit_token_src;
   assign rx_freeze_queue = rx_freeze_src;
   assign rx_freeze_keep_window_queue = rx_freeze_keep_window_src;
-  wire [155:0] reply_payload_queue = {
-    queue_event_epoch,
-    queue_observation_token,
-    rx_observation0_src[63:0],
-    rx_observation0_src[107:88],
-    rx_reply_bank_queue,
-    rx_lmac_reply_nesn_src,
-    rx_reply_prepared_queue
-  };
-  assign rx_reply_commit_src = rx_lmac_reply_commit_src;
-  assign {rx_reply_context_src, rx_reply_bank_src, rx_reply_nesn_src,
-            rx_reply_prepared_src} = reply_payload_queue;
-  wire queue_take, queue_take_ready, queue_take_accept, queue_take_reject;
-  wire [63:0] queue_take_id;
-  assign take_source_drained = rx_reply_groups_drained_src;
-  assign {queue_take, queue_take_id} = {rx_lmac_take_src, rx_lmac_take_id_src};
-  assign {rx_lmac_take_accept_src, rx_lmac_take_reject_src} = {
-    queue_take_accept, queue_take_reject
-  };
-  generate
-    if (1) begin : local_event_port
-      assign {queue_reserve_token, queue_reserve_mask, queue_observation_token,
-              queue_window_open, queue_window_close} = {
-        rx_reserve_token_src,
-        rx_reserve_mask_src,
-        rx_observation_token_src,
-        rx_observation_window_open_src,
-        rx_observation_window_close_src
-      };
-      assign rx_reserve_ready_src = queue_reserve_ready && event_bridge_idle;
-      assign queue_reserve_request = rx_reserve_request_src && event_bridge_idle;
-      assign rx_reserve_done_src = queue_reserve_done;
-      assign queue_event_epoch = rx_epoch_src;
-      assign rx_event_end_queue = rx_lmac_event_end_src;
-      if (SECURITY && RX_RESERVATIONS && RX_RETAIN_SLOTS) begin : retirement
-        // The source arbiter issues a one-cycle mask and waits for a verdict.
-        // Only a successful anchor changes epoch, and it strictly increases.
-        // Preserve grants across STOP/FLUSH. A grant on the anchor edge still
-        // observes the old epoch, so invalidation wins over reservation.
-        reg grant_valid, done, rejected;
-        reg [1:0] pending;
-        wire matches_grant = grant_valid && rx_reserve_token_src == queue_credit_token;
-        assign queue_retire = !rejected && queue_groups_drained_src ? pending : 2'b00;
-        assign rx_retire_ready_src = !(|pending);
-        assign rx_retire_done_src = done;
-        assign rx_retire_code_src = {1'b0, rejected};
-        assign event_bridge_idle = !(|pending) && !(|rx_observation_retire_src);
-        always @(posedge l_clk) begin
-          if (!source_resetn) begin
-            grant_valid <= 0;
-            pending <= 0;
-            done <= 0;
-            rejected <= 0;
-          end else begin
-            if (source_anchor_load) grant_valid <= 0;
-            else if (queue_reserve_request && queue_reserve_ready) grant_valid <= 1;
-            done <= 0;
-            if (|pending) begin
-              if (rejected || queue_groups_drained_src) begin
-                pending <= 0;
-                done <= 1;
-              end
-            end else if (|rx_observation_retire_src) begin
-              pending  <= rx_observation_retire_src;
-              rejected <= !matches_grant;
-            end
-          end
-        end
-      end else begin
-        assign queue_retire = rx_observation_retire_src;
-        assign {rx_retire_ready_src, event_bridge_idle} = 2'b11;
-        assign {rx_retire_done_src, rx_retire_code_src} = 0;
-      end
-    end
-  endgenerate
-  wire local_ports_idle = !SECURITY ||
-      (event_bridge_idle && (!(RX_LMAC && TX_LMAC) ||
-       (take_source_drained && !rx_lmac_take_src && !rx_reply_commit_src)));
-  assign rx_lmac_quiet_src = queue_lmac_quiet && local_ports_idle &&
-        (!(SECURITY && RX_RETAIN_SLOTS) || queue_host_drained_src) && (!SECURITY ||
-        (!snapshot_scrub && (!source_destroy || snapshot_destroyed)));
-  reg [8:0] phy_ram_waddr_src;
-  reg [31:0] phy_ram_wdata_src, phy_pack_src;
-  reg [31:0] phy_ram_rdata_cpu, phy_read_mask_cpu;
+
+  wire [ 8:0] phy_ram_waddr_src;
+  wire [31:0] phy_ram_rdata_cpu;
+  reg  [31:0] phy_read_mask_cpu;
   reg window_ready_cpu, window_publish_cpu, read_pending_cpu, window_read_cpu;
   reg slot_token_cpu, slot_complete_cpu;
   assign rx_slot_data_cpu = (RETAINED_IO_ONLY && !RX_RETAIN_SLOTS) ? 32'd0 : phy_ram_rdata_cpu;
@@ -598,7 +487,7 @@ module sle_pl_io_rx_control #(
       end
     end
   endgenerate
-  reg phy_backpressure_fault_src;
+  wire phy_backpressure_fault_src;
   // Independent CPU-domain health monitor. A held request cannot alias like
   // sampling a freely running toggle. Only one probe is outstanding.
   localparam [10:0] HEALTH_LIMIT = 11'd1024;
@@ -606,7 +495,8 @@ module sle_pl_io_rx_control #(
   wire clock_timeout_cpu = source_clock_timeout_cpu;
   reg health_armed_cpu, probe_req_cpu, probe_pending_cpu;
   reg [9:0] probe_age_cpu;
-  reg probe_ack_src, cadence_fault_src, anchor_timeout_src, source_fault_sticky_src;
+  reg probe_ack_src, source_fault_sticky_src;
+  wire cadence_fault_src, anchor_timeout_src;
   reg  probe_echo_cpu;
   wire source_fault;
   (* ASYNC_REG="TRUE" *) reg [1:0] probe_req_sync_src, probe_ack_sync_cpu;
@@ -674,15 +564,6 @@ module sle_pl_io_rx_control #(
   reg aw_hold_cpu, w_hold_cpu;
   reg [11:0] awaddr_cpu;
   reg [31:0] wdata_cpu;
-  wire gfsk_rate_write = wdata_cpu[27:26] == 1 || wdata_cpu[27:26] == 2;
-  wire legal_phy_write = ft1_a2_16_config(
-      wdata_cpu
-  ) || ft2_link_config(
-      wdata_cpu
-  ) || wdata_cpu[31:26] == 0 ||
-      (MULTIRATE_LINK && (wdata_cpu[31:24] == 8'h0c ||
-                          (wdata_cpu[31:28] == 4'h2 && gfsk_rate_write && wdata_cpu[24]))) ||
-      (MULTIRATE_RX && wdata_cpu[31:28] == 0 && gfsk_rate_write);
   reg [3:0] wstrb_cpu;
   wire slot_busy_cpu = RX_RETAIN_SLOTS && busy_cpu && mb_command_cpu == SLOT_COMMAND;
   wire ps_busy_cpu = busy_cpu && !slot_busy_cpu;
@@ -764,7 +645,7 @@ module sle_pl_io_rx_control #(
                              !mb_ft2_cpu;
       if (ft2_commit_cpu) begin
         ft2_committed_lid_cpu  <= mb_phy_link_cpu[23:0];
-        ft2_committed_rate_cpu <= ft2_rate(mb_phy_link_cpu[31:30]);
+        ft2_committed_rate_cpu <= mb_ft2_rate_cpu;
       end else if (ft2_disable_ack_cpu && ack_word_cpu[7:0] == OK) begin
         ft2_committed_lid_cpu  <= 0;
         ft2_committed_rate_cpu <= 0;
@@ -777,9 +658,8 @@ module sle_pl_io_rx_control #(
         timed_profile_legal_cpu <= 0;
         if (mb_command_cpu == PHY_ENABLE || mb_command_cpu == PHY_RECONFIG) begin
           connected_lid_cpu <= mb_phy_link_cpu[23:0];
-          timed_profile_legal_cpu <= ft1_a2_16_config(
-              mb_phy_link_cpu
-          ) || (mb_ft2_cpu && mb_phy_link_cpu[31:30] == 2'd2 && !mb_phy_arg_cpu[7]);
+          timed_profile_legal_cpu <= mb_ft1_a2_16_cpu ||
+              (mb_ft2_cpu && mb_phy_link_cpu[31:30] == 2'd2 && !mb_phy_arg_cpu[7]);
         end
       end
       if (FT2_ACTIVE && rx_timed_change_cpu) begin
@@ -943,26 +823,7 @@ module sle_pl_io_rx_control #(
           case (s_axi_araddr)
             12'h000: s_axi_rdata <= 32'h48304331;
             12'h004: s_axi_rdata <= 32'h0001000c;
-            12'h008:
-            s_axi_rdata <= {
-              15'd0,
-              HC_IRQ_CAPABLE,
-              FT1_A2_16[0],
-              FT2_ACTIVE[0],  // A2 RX without data pilots
-              FT2_ACTIVE[0],  // A2 per-frame MCS8 receive
-              PHY_RECONFIG_CAPABLE[0],
-              FT2_ACTIVE[0],
-              FT2_ACTIVE[0],
-              1'b0,
-              FT2_ACTIVE[0],
-              1'b0,
-              (MULTIRATE_LINK != 0),
-              (MULTIRATE_LINK != 0),
-              (MULTIRATE && rx_fast_permit_cpu),
-              MULTIRATE[0],
-              2'b11,  // No vendor TX DMA or raw capture
-              ps_busy_cpu
-            };
+            12'h008: s_axi_rdata <= capabilities_cpu;
             12'h00c: s_axi_rdata <= ack_word_cpu;
             12'h014: s_axi_rdata <= epoch_shadow_cpu[31:0];
             12'h018: s_axi_rdata <= epoch_shadow_cpu[63:32];
@@ -1036,15 +897,9 @@ module sle_pl_io_rx_control #(
   wire phy_event_cfg_src = TX_LMAC && rx_reserve_request_src;
   wire phy_configure_src = phy_cfg_src || phy_event_cfg_src;
   wire reconfig_src = cmd_command_src == PHY_RECONFIG;
-  wire cmd_ft2_src = ft2_link_config(cmd_phy_link_src);
-  wire [3:0] cmd_phy_mode_src = {
-    MULTIRATE_LINK && cmd_phy_link_src[29], MULTIRATE ? cmd_phy_link_src[28:26] : 3'd0
-  };
-  wire reconfig_mode_src = cmd_phy_mode_src == 0 || cmd_phy_mode_src == 3 ||
-                           cmd_phy_mode_src == 9 || cmd_phy_mode_src == 10 ||
-                           ft1_a2_16_config(
-      cmd_phy_link_src
-  ) || (cmd_ft2_src && !cmd_phy_link_src[27]);
+  wire bad_phy_request_src;
+  wire [1:0] cmd_ft2_rate_src;
+  wire [3:0] cmd_phy_mode_src;
   reg [6:0] phy_seed_src;
   reg ft2_rx_no_pilot_src;
   wire phy_ready_src;
@@ -1056,121 +911,97 @@ module sle_pl_io_rx_control #(
       phy_mode_src == timed_mode_src && rx_link_rate_src == (rx_timed_target_src[0] ? 2'd2 : 2'd3);
   reg [10:0] phy_copy_addr_src, phy_copy_length_src;
   wire phy_copy_last_src = ({1'b0, phy_copy_addr_src} + 12'd1) == {1'b0, phy_copy_length_src};
-  reg [31:0] phy_pack_next_src;
   reg phy_cfg_rejected_src;
   wire epoch_load_src;
   wire source_anchored;
   wire [63:0] source_base;
   wire source_flush_ack, epoch_fault, source_epoch_valid;
-  wire profile_ok = (actual_enable_mask == 4'b0011) && !fir_active;
-  reg  profile_sampled;
-  always @(posedge l_clk) profile_sampled <= source_resetn && profile_ok;
-  // Qualify a newly supported profile for one clock. The raw check still
-  // closes admission immediately on profile loss and timestamps stay aligned.
-  wire profile_live = profile_sampled && profile_ok;
-  wire alignment_ok = aligned_src && !raw_adc_reset;
-  reg [63:0] observation_pairs_src, observation_clocks_src;
-  reg observation_full_src;
-  // Registered observation_pairs_src-source_base, equal on every edge: base
-  // is reset with the counter and only reloads with the pre-edge counter, so
-  // the next difference is the next increment. Keeps the 64-bit subtract off
-  // the reply/IQ timestamp comparisons.
-  reg [63:0] source_now_src;
-  reg [5:0] observation_flags_src;
-  wire observation_pair = !raw_adc_reset && profile_ok && valid_i && valid_q;
-  wire identity_exhausted = (source_epoch_valid || state_src == WAIT_ANCHOR) &&
-        observation_pair && observation_full_src;
-  // Fixed supported profile: a legal pair on every second l_clk edge.
-  // Age zero is the first edge AFTER the anchor/previous legal pair.
-  reg cadence_phase_src;
-  reg [5:0] anchor_age_src;
-  reg anchor_age_max_src;
-  wire cadence_monitor = source_epoch_valid && !pack_hold_src && !flush_req_src;
-  wire cadence_violation = cadence_monitor && (observation_pair ^ cadence_phase_src);
-  wire anchor_violation = (state_src == WAIT_ANCHOR) && !observation_pair && anchor_age_max_src;
-  wire health_fault_src = clock_fault_sync_src[1] || cadence_fault_src || anchor_timeout_src ||
-        cadence_violation || anchor_violation;
-  assign source_fault = epoch_fault || health_fault_src || phy_backpressure_fault_src;
-  wire input_error = (valid_i ^ valid_q) || identity_exhausted || health_fault_src;
-  always @(posedge l_clk) begin
-    if (!source_resetn) begin
-      cadence_phase_src <= 0;
-      anchor_age_src <= 0;
-      anchor_age_max_src <= 0;
-      cadence_fault_src <= 0;
-      anchor_timeout_src <= 0;
-      source_fault_sticky_src <= 0;
-    end else begin
-      if (source_fault) source_fault_sticky_src <= 1;
-      if (state_src != WAIT_ANCHOR || observation_pair) begin
-        anchor_age_src <= 0;
-        anchor_age_max_src <= 0;
-      end else if (anchor_age_src != 63) begin
-        anchor_age_src <= anchor_age_src + 1'b1;
-        if (anchor_age_src == 62) anchor_age_max_src <= 1'b1;
-      end
-      if (anchor_violation) anchor_timeout_src <= 1;
-      if (epoch_load_src || !cadence_monitor) cadence_phase_src <= 0;
-      else cadence_phase_src <= ~cadence_phase_src;
-      if (cadence_violation) cadence_fault_src <= 1;
-    end
-  end
-  wire sample_valid = source_epoch_valid && !pack_hold_src && !source_fault && profile_live &&
-                      alignment_ok && !input_error && valid_i && valid_q;
-  // Passive input observations, independent of INIT/STOP/FLUSH.
-  // Only PS startup reset clears these observation counters.
-  // The mailbox captures values BEFORE its DONE edge, excluding that edge's event.
-  always @(posedge l_clk) begin
-    if (!source_resetn) begin
-      observation_pairs_src <= 0;
-      observation_full_src <= 0;
-      observation_clocks_src <= 0;
-      observation_flags_src <= 0;
-      source_now_src <= 0;
-    end else begin
-      source_now_src <= (source_anchor_load ? 64'd0 : source_now_src) +
-                (observation_pair && !observation_full_src);
-      if (&observation_clocks_src) observation_flags_src[5] <= 1;
-      else observation_clocks_src <= observation_clocks_src + 1'b1;
-      if (observation_pair) begin
-        observation_flags_src[0] <= 1;
-        if (observation_full_src) observation_flags_src[4] <= 1;
-        else begin
-          // On a nonsaturated increment, only MAX-1 has all upper bits set.
-          observation_full_src  <= &observation_pairs_src[63:1];
-          observation_pairs_src <= observation_pairs_src + 1'b1;
-        end
-      end
-      if (!raw_adc_reset && profile_ok && (valid_i ^ valid_q)) observation_flags_src[1] <= 1;
-      if (observation_flags_src[0] && raw_adc_reset) observation_flags_src[2] <= 1;
-      if (observation_flags_src[0] && !profile_ok) observation_flags_src[3] <= 1;
-    end
-  end
-  // Preserve the two-sample observation phase and registered count update.
-  reg half_valid_src, pair_valid_src;
-  always @(posedge l_clk) begin
-    if (!source_resetn) begin
-      half_valid_src <= 0;
-      pair_valid_src <= 0;
-    end else begin
-      pair_valid_src <= 0;
-      if (pack_hold_src || source_fault || !profile_ok || !alignment_ok || input_error ||
-          flush_req_src || (!source_epoch_valid && !epoch_load_src))
-        half_valid_src <= 0;
-      else if (epoch_load_src) begin
-        // The INIT anchor is sample zero.
-        half_valid_src <= 1;
-      end else if (sample_valid) begin
-        pair_valid_src <= half_valid_src;
-        half_valid_src <= !half_valid_src;
-      end
-    end
-  end
   wire [7:0] source_fault_reason;
   wire [63:0] source_epoch, source_samples;
   wire epoch_matches = cmd_epoch_src == source_epoch;
   // Both operands are unsigned, so this also rejects a zero epoch.
   wire epoch_newer = cmd_epoch_src > source_epoch;
+
+  wire profile_ok, profile_live, alignment_ok, input_error, health_fault_src;
+  wire observation_pair, observation_full_src, sample_valid, pair_valid_src;
+  wire [5:0] observation_flags_src, anchor_age_src;
+  wire [63:0] observation_pairs_next, observation_clocks_src, source_now_src;
+  // The absolute counter is the shared epoch base and mailbox time source.
+  reg [63:0] observation_pairs_src;
+  always @(posedge l_clk) observation_pairs_src <= observation_pairs_next;
+  assign source_fault = epoch_fault || health_fault_src || phy_backpressure_fault_src;
+  always @(posedge l_clk)
+    if (!source_resetn) source_fault_sticky_src <= 0;
+    else if (source_fault) source_fault_sticky_src <= 1;
+
+  sle_pl_io_rx_profile_check #(
+      .MULTIRATE_RX(MULTIRATE_RX),
+      .MULTIRATE_LINK(MULTIRATE_LINK),
+      .FT1_A2_16(FT1_A2_16),
+      .FT2_ACTIVE(FT2_ACTIVE),
+      .HC_IRQ_CAPABLE(HC_IRQ_CAPABLE)
+  ) i_profile_check (
+      // AXI-local capability and write checks
+      .ps_busy_cpu(ps_busy_cpu),
+      .rx_fast_permit_cpu(rx_fast_permit_cpu),
+      .wdata_cpu(wdata_cpu),
+      .mb_phy_link_cpu(mb_phy_link_cpu),
+      .capabilities_cpu(capabilities_cpu),
+      .legal_phy_write(legal_phy_write),
+      .mb_ft2_cpu(mb_ft2_cpu),
+      .mb_ft1_a2_16_cpu(mb_ft1_a2_16_cpu),
+      .mb_ft2_rate_cpu(mb_ft2_rate_cpu),
+      // Source-local PHY_ENABLE and PHY_RECONFIG checks
+      .cmd_phy_arg_src(cmd_phy_arg_src),
+      .cmd_phy_link_src(cmd_phy_link_src),
+      .cmd_phy_init_src(cmd_phy_init_src),
+      .phy_enabled_src(phy_enabled_src),
+      .reconfig_src(reconfig_src),
+      .cmd_flags_src(cmd_flags_src),
+      .epoch_matches(epoch_matches),
+      .source_anchored(source_anchored),
+      .rx_context_drained_source(rx_context_drained_source),
+      .snapshot_scrub(snapshot_scrub),
+      .source_destroy(source_destroy),
+      .bad_phy_request_src(bad_phy_request_src),
+      .cmd_phy_mode_src(cmd_phy_mode_src),
+      .cmd_ft2_rate_src(cmd_ft2_rate_src),
+      // Fixed-profile sample admission and diagnostics
+      .l_clk(l_clk),
+      .source_resetn(source_resetn),
+      .raw_adc_reset(raw_adc_reset),
+      .fir_active(fir_active),
+      .valid_i(valid_i),
+      .valid_q(valid_q),
+      .actual_enable_mask(actual_enable_mask),
+      .waiting_anchor(state_src == WAIT_ANCHOR),
+      .aligned_src(aligned_src),
+      .pack_hold_src(pack_hold_src),
+      .flush_req_src(flush_req_src),
+      .source_epoch_valid(source_epoch_valid),
+      .source_fault(source_fault),
+      .clock_fault_src(clock_fault_sync_src[1]),
+      .source_anchor_load(source_anchor_load),
+      .observation_pairs_src(observation_pairs_src),
+      .observation_pairs_next(observation_pairs_next),
+      .observation_clocks_src(observation_clocks_src),
+      .source_now_src(source_now_src),
+      .observation_flags_src(observation_flags_src),
+      .anchor_age_src(anchor_age_src),
+      .pair_valid_src(pair_valid_src),
+      .observation_full_src(observation_full_src),
+      .cadence_fault_src(cadence_fault_src),
+      .anchor_timeout_src(anchor_timeout_src),
+      .observation_pair(observation_pair),
+      .profile_ok(profile_ok),
+      .profile_live(profile_live),
+      .alignment_ok(alignment_ok),
+      .input_error(input_error),
+      .health_fault_src(health_fault_src),
+      .sample_valid(sample_valid),
+      .epoch_load_src(epoch_load_src)
+  );
+
   wire phy_frame_valid_src;
   wire [10:0] phy_frame_length_src;
   wire [7:0] phy_read_data_src;
@@ -1180,321 +1011,290 @@ module sle_pl_io_rx_control #(
   wire [63:0] phy_frame_sample_src, phy_frame_segment_src;
   wire [1:0] phy_frame_phase_src;
   wire [31:0] phy_crc12_src, phy_crc24_src, phy_overflow_src, phy_gap_src;
-  // autonomous unique-frame copy has its own source read port. CPU
-  // READ still owns the separate frozen snapshot RAM below, never this writer.
+
+  // Parser timing and the retained queue share l_clk. An offer remains
+  // pinned until the queue consumes the frame or a passive read pops it.
   wire phy_input_valid_src, phy_input_consume_src;
-  wire phy_input_connect_src, phy_input_crc32_src;
-  wire [10:0] phy_input_length_src, phy_input_rd_addr_src;
-  wire [19:0] phy_input_info_src;
-  wire [63:0] phy_input_sample_src, phy_input_segment_src;
-  wire [1:0] phy_input_phase_src;
-  wire [7:0] phy_input_rd_data_src;
+  wire [63:0] phy_input_sample_src;
+  wire [ 7:0] phy_input_rd_data_src;
   wire queue_consume, retained_valid, retained_connect, retained_crc32;
   wire [10:0] queue_rd_addr, retained_length;
   wire [19:0] retained_info;
   wire [63:0] retained_sample, retained_segment;
   wire [1:0] retained_phase;
   wire [7:0] retained_data;
-  wire ft2_valid;
-  wire [7:0] ft2_data;
-  wire [35:0] ft2_header;
-  wire [63:0] ft2_sync, ft2_last;
-  wire phy_cancel_src = !phy_enabled_src || source_fault || pack_hold_src ||
-        !source_epoch_valid || !profile_live || raw_adc_reset;
-  wire ft2_busy, ft2_header_valid, ft2_frame_done, ft2_crc_ok, ft2_aborted, ft2_sync_ready;
-  wire [19:0] ft2_info;
-  wire [63:0] ft2_anchor, ft2_terminal;
-  assign rx_ft2_last32_src = ft2_terminal[31:0];
-  reg ft2_header_live;
-  always @(posedge l_clk) begin
-    if (!source_resetn || phy_cancel_src || phy_configure_src || ft2_frame_done || ft2_aborted)
-      ft2_header_live <= 0;
-    else if (ft2_header_valid) ft2_header_live <= 1;
-  end
-  wire ft2_truncated = ft2_aborted && ft2_header_live;
-  wire ft2_body_pass = ft2_frame_done && (ft2_info[2] || ft2_crc_ok);
-  wire ft2_body_fail = ft2_frame_done && !ft2_info[2] && !ft2_crc_ok;
-  reg  ft2_public;
-  // The reply executor qualifies the sealed bank before the queue can lease it.
-  wire ft2_denied = rx_transport_publish_valid_src[0] && !rx_transport_publish_allow_src[0];
-  wire ft2_pop = rx_ft2_link_src && ((ft2_public && queue_consume) || ft2_denied);
-  always @(posedge l_clk) begin
-    if (!source_resetn || !rx_ft2_link_src || phy_cancel_src || phy_configure_src || ft2_pop)
-      ft2_public <= 0;
-    else if (ft2_valid && rx_transport_publish_valid_src[0])
-      ft2_public <= rx_transport_publish_allow_src[0];
-  end
-  if (FT2_ACTIVE) begin : connected_ft2_receiver
-    wire [63:0] word;
-    reg  [ 5:0] event_slot;
-    always @(posedge l_clk)
-      if (phy_configure_src)
-        event_slot <= phy_cfg_src ? phy_seed_src[5:0] : rx_lmac_event_seed_src[5:0];
-    sle_phy_ft2_sync sync (
-        .clk  (l_clk),
-        .rst  (!source_resetn),
-        .load (phy_cfg_src && rx_ft2_link_src),
-        .lid  (phy_lid_src),
-        .valid(ft2_sync_ready),
-        .word (word)
-    );
-    sle_phy_ft2_rx_shared rx (
-        .clk(l_clk),
-        .rst(!source_resetn || !rx_ft2_link_src || phy_cancel_src || phy_cfg_src),
-        .enable(rx_ft2_link_src && ft2_sync_ready && !ft2_valid &&
-                (source_rx_admission || ft2_busy)),
-        .cancel(phy_cancel_src || phy_configure_src),
-        .s_valid(sample_valid),
-        .s_i(data_i),
-        .s_q(data_q),
-        .s_sample(source_now_src),
-        .a2_mode(rx_ft2_link_src),
-        .rate(rx_link_rate_src),
-        .pilot4(rx_ft2_pilot4_src),
-        .no_data_pilot(rx_ft2_link_src && ft2_rx_no_pilot_src),
-        .cfg_sync_word(word),
-        .cfg_slot(event_slot),
-        .cfg_crc_init(phy_init_src[23:0]),
-        .rd_addr(queue_rd_addr[7:0]),
-        .frame_pop(ft2_pop),
-        .rd_data(ft2_data),
-        .frame_valid(ft2_valid),
-        .frame_header(ft2_header),
-        .frame_sync_sample(ft2_sync),
-        .frame_last_sample(ft2_last),
-        .candidate_busy(ft2_busy),
-        .candidate_abort(ft2_aborted),
-        .header_valid(ft2_header_valid),
-        .header_info(ft2_info),
-        .frame_done(ft2_frame_done),
-        .crc24_ok(ft2_crc_ok),
-        .a2_sync_sample(ft2_anchor),
-        .a2_last_sample(ft2_terminal)
-    );
-  end else begin : no_ft2_receiver
-    assign {ft2_busy, ft2_header_valid, ft2_frame_done, ft2_crc_ok, ft2_aborted,
-            ft2_sync_ready, ft2_info, ft2_anchor, ft2_terminal} = 0;
-    assign {ft2_valid, ft2_data, ft2_header, ft2_sync, ft2_last} = 0;
-  end
-  // In the exclusive receive-only mode PHY_READ copies directly from the
-  // CRC-accepted parser bank. Both metadata and bytes remain pinned to POP.
-  assign phy_input_consume_src = fast_rx_src ? state_src == PHY_POP : queue_consume;
-  assign phy_input_rd_addr_src = fast_rx_src ? phy_copy_addr_src : queue_rd_addr;
-  assign {phy_frame_valid_src, phy_frame_connect_src, phy_frame_crc32_src,
-          phy_frame_length_src, phy_frame_info_src, phy_frame_sample_src,
-          phy_frame_segment_src, phy_frame_phase_src, phy_read_data_src} =
-      fast_rx_src ? {phy_input_valid_src, phy_input_connect_src, phy_input_crc32_src,
-          phy_input_length_src, phy_input_info_src, phy_input_sample_src,
-          phy_input_segment_src, phy_input_sample_src[1:0], phy_input_rd_data_src} :
-          {retained_valid, retained_connect, retained_crc32, retained_length,
-           retained_info, retained_sample, retained_segment, retained_phase, retained_data};
-  // The parser pins its bank and metadata until the queue consumes the
-  // frame. Register the offer for the multi-slot local queue so parser
-  // arbitration cannot drive all of the saved owners' write enables.
   wire queue_offer, offer_idle, queue_connect, queue_crc32;
   wire [10:0] queue_length;
   wire [19:0] queue_info;
   wire [63:0] queue_sample, queue_segment;
   wire [23:0] queue_last_low;
-  wire [184:0] parser_metadata = {
-    phy_input_connect_src,
-    phy_input_crc32_src,
-    phy_input_length_src,
-    phy_input_info_src,
-    phy_input_sample_src,
-    phy_input_segment_src,
-    phy_input_last_low
-  };
-  if (CONTEXT_COUNT > 1) begin : held_frame_offer
-    reg offered;
-    reg [184:0] metadata;
-    always @(posedge l_clk) begin
-      if (!source_resetn || phy_cancel_src || phy_configure_src || phy_input_consume_src)
-        offered <= 0;
-      else if (phy_input_valid_src) offered <= 1;
-      if (!offered) metadata <= parser_metadata;
-    end
-    assign queue_offer = offered;
-    assign offer_idle = !offered && !phy_input_valid_src;
-    assign {queue_connect,queue_crc32,queue_length,queue_info,queue_sample,
-            queue_segment,queue_last_low} = metadata;
-  end else begin : direct_frame_offer
-    assign queue_offer = phy_input_valid_src;
-    assign offer_idle = 1'b1;
-    assign {queue_connect,queue_crc32,queue_length,queue_info,queue_sample,
-            queue_segment,queue_last_low} = parser_metadata;
-  end
   wire queue_local_drained;
-  assign queue_groups_drained_src = queue_local_drained && offer_idle;
-  // The public snapshot is a second plaintext copy. Its source-domain
-  // writer physically erases it on RELEASE and destruction; the matching
-  // mailbox ACK/owner quiet wait for the entire scan.
+  wire phy_cancel_src = !phy_enabled_src || source_fault || pack_hold_src ||
+        !source_epoch_valid || !profile_live || raw_adc_reset;
+  wire ft2_frame_done, ft2_body_fail, ft2_truncated;
+  wire [19:0] ft2_info;
+  wire [63:0] ft2_anchor, ft2_terminal;
+  wire [3:0] ev_header_ok_raw, ev_body_ok_raw, ev_body_fail_raw, ev_truncated_raw;
+  wire [255:0] ev_last_raw;
+  wire parser_groups_drained_src;
+  wire phy_live_src;
+
+  sle_pl_io_rx_phy_datapath #(
+      .MULTIRATE(MULTIRATE),
+      .FT2_ACTIVE(FT2_ACTIVE),
+      .TX_LMAC(TX_LMAC),
+      .REPLY_ADMISSION(REPLY_ADMISSION),
+      .RX_RESERVATIONS(RX_RESERVATIONS),
+      .GROUP_AGGREGATE(GROUP_AGGREGATE),
+      .CONTEXT_COUNT(CONTEXT_COUNT),
+      .RETAINED_DIAGNOSTICS(RETAINED_DIAGNOSTICS)
+  ) i_phy_datapath (
+      .l_clk(l_clk),
+      .source_resetn(source_resetn),
+      .sample_valid(sample_valid),
+      .phy_enabled_src(phy_enabled_src),
+      .phy_cancel_src(phy_cancel_src),
+      .phy_configure_src(phy_configure_src),
+      .phy_cfg_src(phy_cfg_src),
+      .phy_connect_src(phy_connect_src),
+      .phy_crc32_src(phy_crc32_src),
+      .phy_cfg_rejected_src(phy_cfg_rejected_src),
+      .ft2_rx_no_pilot_src(ft2_rx_no_pilot_src),
+      .phy_rate_src(phy_mode_src[1:0]),
+      .rx_link_rate_src(rx_link_rate_src),
+      .rx_ft2_link_src(rx_ft2_link_src),
+      .rx_ft2_pilot4_src(rx_ft2_pilot4_src),
+      .fast_rx_src(fast_rx_src),
+      .source_rx_admission(rx_reservation_enable_src),
+      .phy_seed_src(phy_seed_src),
+      .rx_lmac_event_seed_src(rx_lmac_event_seed_src),
+      .phy_lid_src(phy_lid_src),
+      .phy_init_src(phy_init_src),
+      .data_i(data_i),
+      .data_q(data_q),
+      .source_now_src(source_now_src),
+      .phy_ready_src(phy_ready_src),
+      .phy_cfg_busy_src(phy_cfg_busy_src),
+      .phy_cfg_reject_src(phy_cfg_reject_src),
+      .phy_live_src(phy_live_src),
+      .parser_groups_drained_src(parser_groups_drained_src),
+      .phy_backpressure_fault_src(phy_backpressure_fault_src),
+      .phy_crc12_src(phy_crc12_src),
+      .phy_crc24_src(phy_crc24_src),
+      .phy_crc32_fail_src(phy_crc32_fail_src),
+      .phy_unsupported_src(phy_unsupported_src),
+      .phy_duplicates_src(phy_duplicates_src),
+      .phy_gap_src(phy_gap_src),
+      .phy_overflow_src(phy_overflow_src),
+      // Publication verdicts and parser timing
+      .rx_publish_valid_src(rx_publish_valid_src),
+      .rx_transport_publish_valid_src(rx_transport_publish_valid_src),
+      .rx_publish_allow_src(rx_publish_allow_src),
+      .rx_transport_publish_allow_src(rx_transport_publish_allow_src),
+      .ft2_frame_done(ft2_frame_done),
+      .ft2_body_fail(ft2_body_fail),
+      .ft2_truncated(ft2_truncated),
+      .ft2_anchor(ft2_anchor),
+      .ft2_terminal(ft2_terminal),
+      .ft2_info(ft2_info),
+      .rx_ft2_last32_src(rx_ft2_last32_src),
+      .ev_header_ok_raw(ev_header_ok_raw),
+      .ev_body_ok_raw(ev_body_ok_raw),
+      .ev_body_fail_raw(ev_body_fail_raw),
+      .ev_truncated_raw(ev_truncated_raw),
+      .ev_last_raw(ev_last_raw),
+      .rx_ev_sync_src(rx_ev_sync_src),
+      .rx_ev_segment_src(rx_ev_segment_src),
+      .rx_ev_info_src(rx_ev_info_src),
+      .rx_ev_terminal_low_src(rx_ev_terminal_low_src),
+      .rx_ev_header_ok_src(rx_ev_header_ok_src),
+      .rx_ev_body_ok_src(rx_ev_body_ok_src),
+      .rx_ev_body_fail_src(rx_ev_body_fail_src),
+      .rx_ev_truncated_src(rx_ev_truncated_src),
+      .rx_tap_byte_valid_src(rx_tap_byte_valid_src),
+      .rx_tap_byte_data_src(rx_tap_byte_data_src),
+      .rx_tap_byte_index_src(rx_tap_byte_index_src),
+      .rx_agg_hdr_valid_src(rx_agg_hdr_valid_src),
+      .rx_agg_body_valid_src(rx_agg_body_valid_src),
+      .rx_agg_hdr_lanes_src(rx_agg_hdr_lanes_src),
+      .rx_agg_hdr_agree_lanes_src(rx_agg_hdr_agree_lanes_src),
+      .rx_agg_hdr_within24_lanes_src(rx_agg_hdr_within24_lanes_src),
+      .rx_agg_body_ok_lanes_src(rx_agg_body_ok_lanes_src),
+      .rx_agg_body_fail_lanes_src(rx_agg_body_fail_lanes_src),
+      .rx_agg_body_trunc_lanes_src(rx_agg_body_trunc_lanes_src),
+      .rx_agg_hdr_sync32_src(rx_agg_hdr_sync32_src),
+      .rx_agg_body_sync32_src(rx_agg_body_sync32_src),
+      .rx_agg_hdr_info_src(rx_agg_hdr_info_src),
+      .rx_agg_body_info_src(rx_agg_body_info_src),
+      .rx_agg_body_sync_low_src(rx_agg_body_sync_low_src),
+      .rx_agg_terminal_low_src(rx_agg_terminal_low_src),
+      .rx_diag_progress_src(rx_diag_progress_src),
+      .rx_diag_frame_src(rx_diag_frame_src),
+      .rx_diag_length_src(rx_diag_length_src),
+      // Parser bank and queue offer
+      .phy_input_valid_src(phy_input_valid_src),
+      .phy_input_consume_src(phy_input_consume_src),
+      .phy_input_sample_src(phy_input_sample_src),
+      .phy_input_last_low(phy_input_last_low),
+      .queue_consume(queue_consume),
+      .queue_rd_addr(queue_rd_addr),
+      .phy_input_rd_data_src(phy_input_rd_data_src),
+      .queue_offer(queue_offer),
+      .offer_idle(offer_idle),
+      .queue_connect(queue_connect),
+      .queue_crc32(queue_crc32),
+      .queue_length(queue_length),
+      .queue_info(queue_info),
+      .queue_sample(queue_sample),
+      .queue_segment(queue_segment),
+      .queue_last_low(queue_last_low),
+      // Frozen snapshot read port
+      .retained_valid(retained_valid),
+      .retained_connect(retained_connect),
+      .retained_crc32(retained_crc32),
+      .copy_pop(state_src == PHY_POP),
+      .retained_length(retained_length),
+      .phy_copy_addr_src(phy_copy_addr_src),
+      .retained_info(retained_info),
+      .retained_sample(retained_sample),
+      .retained_segment(retained_segment),
+      .retained_phase(retained_phase),
+      .retained_data(retained_data),
+      .phy_frame_valid_src(phy_frame_valid_src),
+      .phy_frame_connect_src(phy_frame_connect_src),
+      .phy_frame_crc32_src(phy_frame_crc32_src),
+      .phy_frame_length_src(phy_frame_length_src),
+      .phy_frame_info_src(phy_frame_info_src),
+      .phy_frame_sample_src(phy_frame_sample_src),
+      .phy_frame_segment_src(phy_frame_segment_src),
+      .phy_frame_phase_src(phy_frame_phase_src),
+      .phy_read_data_src(phy_read_data_src)
+  );
   wire slot_ready_src, slot_done_src;
   wire [1:0] slot_code_src;
   wire snapshot_release = SECURITY && source_secure && state_src == SLOT_WAIT && slot_done_src &&
         slot_code_src == 0 && cmd_phy_arg_src[2:0] == 2;
-  always @(posedge l_clk) begin
-    if (!source_resetn) begin
-      snapshot_scrub <= SECURITY != 0;
-      snapshot_scrub_address <= 0;
-      snapshot_destroyed <= 0;
-    end else begin
-      if (!source_destroy) snapshot_destroyed <= 0;
-      if (snapshot_scrub) begin
-        if (snapshot_scrub_address == 511) begin
-          snapshot_scrub <= 0;
-          snapshot_destroyed <= source_destroy;
-        end else snapshot_scrub_address <= snapshot_scrub_address + 1'b1;
-      end else if (snapshot_release || (SECURITY && source_destroy &&
-                !snapshot_destroyed && state_src == IDLE)) begin
-        snapshot_scrub <= 1;
-        snapshot_scrub_address <= 0;
-      end
-    end
-  end
-  wire snapshot_write = phy_ram_we_src && (RX_RETAIN_SLOTS || !phy_cancel_src) && phy_frame_valid_src;
-  wire [8:0] snapshot_waddr = snapshot_scrub ? snapshot_scrub_address : phy_ram_waddr_src;
-  always @(posedge l_clk)
-    if (source_resetn && (snapshot_scrub || snapshot_write))
-      phy_payload_ram[snapshot_waddr] <= snapshot_scrub ? 32'd0 : phy_ram_wdata_src;
   always @(posedge s_axi_aclk)
     if (!cpu_resetn) snapshot_scrub_cpu <= 0;
     else snapshot_scrub_cpu <= {snapshot_scrub_cpu[0], snapshot_scrub};
-  // Read zeroed address 0 while the writer scrubs, also retiring the BRAM
-  // output register without adding an array/read-register reset mux.
-  wire phy_slot_read_cpu = RX_RETAIN_SLOTS && rx_slot_read_cpu;
-  wire [11:0] payload_offset_cpu = s_axi_araddr - 12'h160;
-  wire [8:0] phy_ram_raddr_cpu = snapshot_scrub_cpu[1] ? 9'd0 :
-        ((RETAINED_IO_ONLY && !fast_read_cpu) || phy_slot_read_cpu) ? rx_slot_addr_cpu : payload_offset_cpu[10:2];
-  always @(posedge s_axi_aclk)
-    if (phy_slot_read_cpu || phy_ram_re_cpu || snapshot_scrub_cpu[1])
-      phy_ram_rdata_cpu <= phy_payload_ram[phy_ram_raddr_cpu];
-  always @* begin
-    phy_pack_next_src = (phy_copy_addr_src[1:0] == 0) ? 32'd0 : phy_pack_src;
-    phy_pack_next_src[phy_copy_addr_src[1:0]*8+:8] = phy_read_data_src;
-  end
   wire phy_frame_pop_src = !RX_RETAIN_SLOTS && state_src == PHY_POP && !phy_cancel_src;
   reg slot_request_src, slot_copy_done_src;
   // Phase 6 fences requests here and waits for the producer FSM, pinned copy
   // and publication acknowledgements. Retained ownership is NOT a drain fault.
-  wire [3:0] ev_header_ok_raw, ev_body_ok_raw, ev_body_fail_raw, ev_truncated_raw;
-  wire [255:0] ev_last_raw;
-  wire parser_groups_drained_src;
-  // Both the receive queue and its source use l_clk.
-  assign rx_processing_quiet_queue = queue_lmac_quiet && queue_host_transport_idle;
-  // Queued observations can drain before FREEZE completes.
-  assign rx_processing_drained_src = queue_groups_drained_src;
-  // A receive-only EVENT has no armed reply group to emit rx_failure_valid.
-  // Remember its first failed in-window candidate, but do not consume credit
-  // until every admitted parser/publication/copy has drained: a good phase
-  // of the same reception must win. The existing reply verdict has priority.
-  // This is result bookkeeping only; no path returns a TX permission.
-  reg window_failure_pending, window_failure_valid, window_failure_crc;
-  reg [63:0] window_failure_anchor;
-  reg [23:0] window_failure_terminal;
-  reg [19:0] window_failure_info;
-  wire final_failure_valid = rx_failure_valid_src || window_failure_valid;
-  wire final_failure_crc = rx_failure_valid_src ? rx_failure_crc_src : window_failure_crc;
-  wire [63:0] final_failure_anchor = rx_failure_valid_src ? rx_failure_anchor_src : window_failure_anchor;
-  wire [23:0] final_failure_terminal = rx_failure_valid_src ? rx_failure_terminal_low_src : window_failure_terminal;
-  wire [19:0] final_failure_info = rx_failure_valid_src ? rx_failure_info_src : window_failure_info;
+  wire snapshot_busy = state_src == SLOT_ISSUE || state_src == SLOT_WAIT ||
+      (RETAINED_IO_ONLY && state_src == TRANSPORT_HEADER) ||
+      state_src == PHY_WAIT || state_src == PHY_COPY || state_src == PHY_SEAL ||
+      state_src == PHY_POP || slot_request_src || slot_copy_done_src || phy_ram_we_src;
+  wire groups_drained_next;
+  always @(posedge l_clk)
+    if (!source_resetn) rx_groups_drained_src <= 0;
+    else rx_groups_drained_src <= groups_drained_next;
+
   wire queue_failure_valid, queue_failure_crc;
   wire [63:0] queue_failure_anchor;
   wire [23:0] queue_failure_terminal;
   wire [19:0] queue_failure_info;
-  assign {queue_failure_valid,queue_failure_crc,queue_failure_anchor,
-            queue_failure_terminal,queue_failure_info}={
-    final_failure_valid,
-    final_failure_crc,
-    final_failure_anchor,
-    final_failure_terminal,
-    final_failure_info
-  };
-  wire [3:0] window_crc_lanes = rx_ft2_link_src ? {3'd0, ft2_body_fail} : ev_body_fail_raw;
-  wire [3:0] window_trunc_lanes = rx_ft2_link_src ? {3'd0, ft2_truncated} : ev_truncated_raw;
-  wire [3:0] failed_window_lane;
-  genvar failed_lane;
-  generate
-    for (failed_lane = 0; failed_lane < 4; failed_lane = failed_lane + 1) begin : failed_window
-      wire [31:0] anchor = rx_ft2_link_src ? ft2_anchor[31:0] : rx_ev_sync_src[failed_lane*64+:32];
-      wire lower = anchor >= rx_observation_window_open_src;
-      wire upper = anchor < rx_observation_window_close_src;
-      assign failed_window_lane[failed_lane] =
-                (window_crc_lanes[failed_lane] || window_trunc_lanes[failed_lane]) &&
-                (rx_observation_window_open_src > rx_observation_window_close_src ?
-                 lower || upper : lower && upper);
-    end
-  endgenerate
-  wire [1:0] first_failed_lane = failed_window_lane[0] ? 2'd0 :
-        failed_window_lane[1] ? 2'd1 : failed_window_lane[2] ? 2'd2 : 2'd3;
-  always @(posedge l_clk) begin
-    if (!source_resetn) begin
-      window_failure_pending <= 0;
-      window_failure_valid <= 0;
-      window_failure_crc <= 0;
-      window_failure_anchor <= 0;
-      window_failure_terminal <= 0;
-      window_failure_info <= 0;
-    end else begin
-      window_failure_valid <= 0;
-      if (!RX_RESERVATIONS || phy_cancel_src || phy_cfg_src ||
-                rx_reserve_request_src || rx_freeze_src || !rx_credit_mask_src[0] ||
-                rx_failure_valid_src)
-        window_failure_pending <= 0;
-      else if (!window_failure_pending && |failed_window_lane) begin
-        window_failure_pending <= 1;
-        window_failure_crc <= window_crc_lanes[first_failed_lane];
-        window_failure_anchor <= rx_ft2_link_src ? ft2_anchor : rx_ev_sync_src[first_failed_lane*64+:64];
-        window_failure_terminal <= rx_ft2_link_src ? ft2_terminal[23:0] : ev_last_raw[first_failed_lane*64+:24];
-        window_failure_info <= rx_ft2_link_src ? ft2_info : rx_ev_info_src[first_failed_lane*20+:20];
-        // LMAC must consume the qualified header while this EVENT is live.
-        // All actual parser/copy groups are already drained here, so no
-        // good phase of the same frame can arrive after this decision.
-      end else if (window_failure_pending &&
-                         (!rx_reservation_enable_src || (TX_LMAC && source_bidir)) &&
-                         parser_groups_drained_src && queue_groups_drained_src &&
-                         rx_reply_groups_drained_src && rx_reservation_ok_src[0]) begin
-        window_failure_valid   <= 1;
-        window_failure_pending <= 0;
-      end
-    end
-  end
-  // Source facts only. In particular, DESTROY must cross before queue SEC
-  // or source snapshot erasure can complete; neither is a send prerequisite.
-  assign rx_context_drained_source = source_resetn && offer_idle && local_ports_idle &&
-        parser_groups_drained_src &&
-        (!(SECURITY && RX_RETAIN_SLOTS) || queue_host_drained_src) &&
-        !window_failure_pending && !window_failure_valid &&
-        take_source_drained &&
-        !phy_cfg_src && !phy_cfg_busy_src &&
-        state_src != SLOT_ISSUE && state_src != SLOT_WAIT &&
-        (!RETAINED_IO_ONLY || state_src != TRANSPORT_HEADER) && state_src != PHY_WAIT && state_src != PHY_COPY &&
-        state_src != PHY_SEAL && state_src != PHY_POP &&
-        !slot_request_src && !slot_copy_done_src && !phy_ram_we_src;
-  assign rx_context_erased_source = rx_context_drained_source && source_destroy &&
-        (!SECURITY || (!snapshot_scrub && snapshot_destroyed));
-  always @(posedge l_clk) begin
-    if (!source_resetn) rx_groups_drained_src <= 0;
-    else
-      // The context drain already covers offer_idle and the complete
-      // source/host port fence. Only the local queue and scrub add work.
-      rx_groups_drained_src <= RX_RESERVATIONS && !rx_reservation_enable_src &&
-          rx_context_drained_source && queue_local_drained && !snapshot_scrub;
-  end
   wire [OBJECT_ID_WIDTH-1:0] queue_current_id, queue_lookahead_id, queue_reply_id, queue_acked_id;
-  generate
-    if (OBJECT_ID_WIDTH < 64) begin : transport_id_pad
-      assign rx_lmac_current_id_src = {{(64 - OBJECT_ID_WIDTH) {1'b0}}, queue_current_id};
-      assign rx_lmac_lookahead_id_src = {{(64 - OBJECT_ID_WIDTH) {1'b0}}, queue_lookahead_id};
-      assign rx_lmac_reply_id_src = {{(64 - OBJECT_ID_WIDTH) {1'b0}}, queue_reply_id};
-      assign rx_lmac_acked_id_src = {{(64 - OBJECT_ID_WIDTH) {1'b0}}, queue_acked_id};
-    end else begin : full_id_wire
-      assign rx_lmac_current_id_src = queue_current_id;
-      assign rx_lmac_lookahead_id_src = queue_lookahead_id;
-      assign rx_lmac_reply_id_src = queue_reply_id;
-      assign rx_lmac_acked_id_src = queue_acked_id;
-    end
-  endgenerate
+
+  sle_pl_io_rx_window_arb #(
+      .RX_RESERVATIONS(RX_RESERVATIONS),
+      .RX_RETAIN_SLOTS(RX_RETAIN_SLOTS),
+      .SECURITY(SECURITY),
+      .RX_LMAC(RX_LMAC),
+      .TX_LMAC(TX_LMAC),
+      .OBJECT_ID_WIDTH(OBJECT_ID_WIDTH)
+  ) i_window_arb (
+      .l_clk(l_clk),
+      .source_resetn(source_resetn),
+      .source_anchor_load(source_anchor_load),
+      .rx_reserve_request_src(rx_reserve_request_src),
+      .queue_reserve_ready(queue_reserve_ready),
+      .rx_reservation_enable_src(rx_reservation_enable_src),
+      .rx_reserve_token_src(rx_reserve_token_src),
+      .rx_credit_token_src(rx_credit_token_src),
+      .rx_observation_retire_src(rx_observation_retire_src),
+      .rx_credit_mask_src(rx_credit_mask_src),
+      .rx_reservation_ok_src(rx_reservation_ok_src),
+      .queue_reserve_request(queue_reserve_request),
+      .rx_reserve_ready_src(rx_reserve_ready_src),
+      .rx_retire_ready_src(rx_retire_ready_src),
+      .rx_retire_done_src(rx_retire_done_src),
+      .rx_retire_code_src(rx_retire_code_src),
+      .queue_retire(queue_retire),
+      // The coherent reply context is valid on the commit edge.
+      .rx_epoch_src(rx_epoch_src),
+      .rx_lmac_event_end_src(rx_lmac_event_end_src),
+      .rx_observation_token_src(rx_observation_token_src),
+      .rx_observation0_src(rx_observation0_src),
+      .rx_reply_bank_queue(rx_reply_bank_queue),
+      .rx_lmac_reply_nesn_src(rx_lmac_reply_nesn_src),
+      .rx_lmac_reply_commit_src(rx_lmac_reply_commit_src),
+      .rx_reply_prepared_queue(rx_reply_prepared_queue),
+      .rx_event_epoch_queue(rx_event_epoch_queue),
+      .rx_event_end_queue(rx_event_end_queue),
+      .rx_reply_context_src(rx_reply_context_src),
+      .rx_reply_bank_src(rx_reply_bank_src),
+      .rx_reply_nesn_src(rx_reply_nesn_src),
+      .rx_reply_commit_src(rx_reply_commit_src),
+      .rx_reply_prepared_src(rx_reply_prepared_src),
+      .queue_current_id(queue_current_id),
+      .queue_lookahead_id(queue_lookahead_id),
+      .queue_reply_id(queue_reply_id),
+      .queue_acked_id(queue_acked_id),
+      .rx_lmac_current_id_src(rx_lmac_current_id_src),
+      .rx_lmac_lookahead_id_src(rx_lmac_lookahead_id_src),
+      .rx_lmac_reply_id_src(rx_lmac_reply_id_src),
+      .rx_lmac_acked_id_src(rx_lmac_acked_id_src),
+      // Reply executor verdicts and provisional parser failures
+      .rx_failure_valid_src(rx_failure_valid_src),
+      .rx_failure_crc_src(rx_failure_crc_src),
+      .rx_failure_anchor_src(rx_failure_anchor_src),
+      .rx_failure_terminal_low_src(rx_failure_terminal_low_src),
+      .rx_failure_info_src(rx_failure_info_src),
+      .rx_observation_window_open_src(rx_observation_window_open_src),
+      .rx_observation_window_close_src(rx_observation_window_close_src),
+      .ev_body_fail_raw(ev_body_fail_raw),
+      .ev_truncated_raw(ev_truncated_raw),
+      .rx_ev_sync_src(rx_ev_sync_src),
+      .ev_last_raw(ev_last_raw),
+      .rx_ev_info_src(rx_ev_info_src),
+      .rx_ft2_link_src(rx_ft2_link_src),
+      .ft2_body_fail(ft2_body_fail),
+      .ft2_truncated(ft2_truncated),
+      .ft2_anchor(ft2_anchor),
+      .ft2_terminal(ft2_terminal),
+      .ft2_info(ft2_info),
+      .queue_failure_valid(queue_failure_valid),
+      .queue_failure_crc(queue_failure_crc),
+      .queue_failure_anchor(queue_failure_anchor),
+      .queue_failure_terminal(queue_failure_terminal),
+      .queue_failure_info(queue_failure_info),
+      // Queue, host and snapshot fences
+      .rx_freeze_src(rx_freeze_src),
+      .rx_lmac_take_src(rx_lmac_take_src),
+      .rx_reply_groups_drained_src(rx_reply_groups_drained_src),
+      .source_bidir(rx_lmac_bidirectional_src),
+      .source_destroy(source_destroy),
+      .snapshot_busy(snapshot_busy),
+      .snapshot_scrub(snapshot_scrub),
+      .snapshot_destroyed(snapshot_destroyed),
+      .phy_cfg_src(phy_cfg_src),
+      .phy_cfg_busy_src(phy_cfg_busy_src),
+      .phy_cancel_src(phy_cancel_src),
+      .offer_idle(offer_idle),
+      .parser_groups_drained_src(parser_groups_drained_src),
+      .queue_local_drained(queue_local_drained),
+      .queue_lmac_quiet(queue_lmac_quiet),
+      .queue_host_drained_src(queue_host_drained_src),
+      .queue_host_transport_idle(queue_host_transport_idle),
+      .rx_processing_quiet_queue(rx_processing_quiet_queue),
+      .rx_processing_drained_src(rx_processing_drained_src),
+      .rx_lmac_quiet_src(rx_lmac_quiet_src),
+      .rx_context_drained_source(rx_context_drained_source),
+      .rx_context_erased_source(rx_context_erased_source),
+      .groups_drained_next(groups_drained_next)
+  );
+
   sle_phy_rx_frame_queue #(
       .LONG_TX(LONG_TX),
       .CONTEXT_COUNT(CONTEXT_COUNT),
@@ -1519,7 +1319,7 @@ module sle_pl_io_rx_control #(
       .fast_clk(s_axi_aclk),
       .clk(l_clk),
       .take_pending(1'b0),
-      .take_ready(queue_take_ready),
+      .take_ready(),
       .host_drained(queue_host_drained_src),
       .context_switch_valid(rx_switch_request_queue),
       .context_switch_idle(rx_switch_idle_queue),
@@ -1571,18 +1371,18 @@ module sle_pl_io_rx_control #(
       .published_slot(rx_slot_published_index_src),
       .oldest_slot(rx_slot_oldest_src),
       .reserve_request(queue_reserve_request),
-      .reserve_token(queue_reserve_token),
-      .reserve_mask(queue_reserve_mask),
+      .reserve_token(rx_reserve_token_src),
+      .reserve_mask(rx_reserve_mask_src),
       .reserve_ready(queue_reserve_ready),
-      .reserve_done(queue_reserve_done),
-      .credit_token(queue_credit_token),
-      .credit_mask(queue_credit_mask),
-      .reservation_ok(queue_reservation_ok),
+      .reserve_done(rx_reserve_done_src),
+      .credit_token(rx_credit_token_src),
+      .credit_mask(rx_credit_mask_src),
+      .reservation_ok(rx_reservation_ok_src),
       .observation_retire(queue_retire),
-      .observation_token(queue_observation_token),
-      .observation_window_open(queue_window_open),
-      .observation_window_close(queue_window_close),
-      .observation_self(queue_observation_self),
+      .observation_token(rx_observation_token_src),
+      .observation_window_open(rx_observation_window_open_src),
+      .observation_window_close(rx_observation_window_close_src),
+      .observation_self(rx_observation_self_src),
       .s_last_low(queue_last_low),
       .failure_valid(queue_failure_valid),
       .failure_crc(queue_failure_crc),
@@ -1617,9 +1417,9 @@ module sle_pl_io_rx_control #(
       .lmac_reserve(rx_lmac_reserve_src),
       .lmac_seal(rx_lmac_seal_src),
       .lmac_prepare(rx_lmac_prepare_src),
-      .lmac_take(queue_take),
+      .lmac_take(rx_lmac_take_src),
       .lmac_frame_id(rx_lmac_frame_id_src[OBJECT_ID_WIDTH-1:0]),
-      .lmac_take_id(queue_take_id[OBJECT_ID_WIDTH-1:0]),
+      .lmac_take_id(rx_lmac_take_id_src[OBJECT_ID_WIDTH-1:0]),
       .lmac_seal_counter(rx_lmac_seal_counter_src),
       .lmac_reserve_accept(rx_lmac_reserve_accept_src),
       .lmac_reserve_reject(rx_lmac_reserve_reject_src),
@@ -1629,8 +1429,8 @@ module sle_pl_io_rx_control #(
       .lmac_seal_reject(rx_lmac_seal_reject_src),
       .lmac_prepare_accept(rx_lmac_prepare_accept_src),
       .lmac_prepare_reject(rx_lmac_prepare_reject_src),
-      .lmac_take_accept(queue_take_accept),
-      .lmac_take_reject(queue_take_reject),
+      .lmac_take_accept(rx_lmac_take_accept_src),
+      .lmac_take_reject(rx_lmac_take_reject_src),
       .lmac_current_valid(rx_lmac_current_valid_src),
       .lmac_current_sn(rx_lmac_current_sn_src),
       .lmac_lookahead_valid(rx_lmac_lookahead_valid_src),
@@ -1679,153 +1479,7 @@ module sle_pl_io_rx_control #(
       .diagnostic_hold(rx_diag_hold_src),
       .diagnostic_state(rx_diag_queue_src)
   );
-  wire [255:0] ev_segment_raw;
-  wire [127:0] ev_progress_raw;
-  assign rx_diag_progress_src = RETAINED_DIAGNOSTICS ? ev_progress_raw : 128'd0;
-  assign rx_diag_frame_src = RETAINED_DIAGNOSTICS ? phy_input_sample_src : 64'd0;
-  assign rx_diag_length_src = RETAINED_DIAGNOSTICS ? phy_input_length_src : 11'd0;
-  wire [63:0] ev_terminal_raw;
-  assign rx_ev_terminal_low_src = ev_terminal_raw[23:0];
-  wire [3:0] tap_payload_raw, tap_crc_raw, tap_plain_raw;
-  wire [3:0] tap_byte_valid_raw;
-  // A1 + nonempty A2 decoder (explicit link context) replaces the
-  // A1-only chain; CRC/sync primitives are those already checked in -.
-  // candidate opts in explicitly; generic modules retain bypass defaults.
-  // One-sample filter group delay is compensated in digital tags, NOT RF time.
-  wire agg_hdr_valid_raw, agg_body_valid_raw;
-  wire [3:0] agg_hdr_lanes_raw, agg_hdr_agree_lanes_raw, agg_hdr_within24_lanes_raw;
-  wire [31:0] agg_hdr_sync32_raw, agg_body_sync32_raw;
-  wire [19:0] agg_hdr_info_raw, agg_body_info_raw;
-  wire [3:0] agg_body_ok_lanes_raw, agg_body_fail_lanes_raw, agg_body_trunc_lanes_raw;
-  wire [23:0] agg_body_sync_low_raw, agg_terminal_low_raw;
-  generate
-    if (1) begin : local_receiver
-      assign phy_input_last_low = rx_ft2_link_src ? ft2_last[23:0] : ev_last_raw[phy_input_phase_src*64+:24];
-      wire g_valid, g_connect, g_crc32, g_drained, g_ready;
-      wire [10:0] g_length;
-      wire [19:0] g_info;
-      wire [63:0] g_anchor, g_segment;
-      wire [1:0] g_phase;
-      wire [7:0] g_data;
-      assign {phy_input_valid_src, phy_input_connect_src, phy_input_crc32_src, phy_input_length_src,
-              phy_input_info_src, phy_input_sample_src, phy_input_segment_src, phy_input_phase_src,
-              phy_input_rd_data_src} = rx_ft2_link_src ?
-          {ft2_valid && ft2_public, 1'b1, 1'b0, ft2_header[27:17], ft2_header[27:8], ft2_sync, 64'd0, 2'd0, ft2_data} :
-          {g_valid, g_connect, g_crc32, g_length, g_info, g_anchor, g_segment, g_phase, g_data};
-      assign parser_groups_drained_src = rx_ft2_link_src ? !ft2_busy && !ft2_valid : g_drained;
-      assign phy_ready_src = rx_ft2_link_src ? ft2_sync_ready : g_ready;
-      sle_phy_rx_frame_chain #(
-          .IQ_SMOOTH(1),
-          .MULTIRATE(MULTIRATE),
-          .REPLY_ADMISSION(REPLY_ADMISSION),
-          .RX_RESERVATIONS(RX_RESERVATIONS),
-          .GROUP_AGGREGATE(GROUP_AGGREGATE)
-      ) i_phy_rx (
-          .clk(l_clk),
-          .admission(source_rx_admission || fast_rx_src),
-          .groups_drained(g_drained),
-          .rst(!source_resetn),
-          .cancel(phy_cancel_src || rx_ft2_link_src),
-          // Every reserved EVENT reloads the drained PHY parser's seed, also
-          // in unconnected RX_ONLY/A1 mode. Owner/epoch identities stay intact.
-          .cfg_load(phy_configure_src && !rx_ft2_link_src),
-          .cfg_rate(phy_mode_src[1:0]),
-          .cfg_factory(1'b0),
-          .cfg_seed(TX_LMAC && !phy_cfg_src ? rx_lmac_event_seed_src : phy_seed_src),
-          .cfg_connect(phy_connect_src),
-          .cfg_lid(phy_lid_src),
-          .cfg_crc32(phy_crc32_src),
-          .cfg_crc_init(phy_init_src),
-          .cfg_busy(phy_cfg_busy_src),
-          .cfg_valid(),
-          .cfg_reject(phy_cfg_reject_src),
-          .cfg_error(),
-          .cfg_reject_count(),
-          .s_valid(sample_valid && phy_enabled_src && !rx_ft2_link_src),
-          .s_ready(g_ready),
-          .s_i(data_i),
-          .s_q(data_q),
-          .s_sample(source_now_src),
-          .frame_valid(g_valid),
-          .frame_ready(phy_input_consume_src),
-          .frame_connect(g_connect),
-          .frame_crc32(g_crc32),
-          .frame_length(g_length),
-          .frame_info(g_info),
-          .frame_sample(g_anchor),
-          .frame_segment(g_segment),
-          .frame_phase(g_phase),
-          .rd_addr(phy_input_rd_addr_src),
-          .rd_data(g_data),
-          .duplicates(phy_duplicates_src),
-          .crc12_fail_count(phy_crc12_src),
-          .crc24_fail_count(phy_crc24_src),
-          .crc32_fail_count(phy_crc32_fail_src),
-          .unsupported_count(phy_unsupported_src),
-          .overflow_count(phy_overflow_src),
-          .gap_count(phy_gap_src),
-          .ev_header_ok(ev_header_ok_raw),
-          .ev_body_ok(ev_body_ok_raw),
-          .ev_body_fail(ev_body_fail_raw),
-          .ev_truncated(ev_truncated_raw),
-          .ev_info(rx_ev_info_src),
-          .ev_sync(rx_ev_sync_src),
-          .reply_publish_valid(rx_publish_valid_src),
-          .reply_publish_allow(rx_publish_allow_src),
-          .transport_publish_valid(rx_transport_publish_valid_src),
-          .transport_publish_allow(rx_transport_publish_allow_src),
-          .agg_hdr_valid(agg_hdr_valid_raw),
-          .agg_hdr_lanes(agg_hdr_lanes_raw),
-          .agg_hdr_agree_lanes(agg_hdr_agree_lanes_raw),
-          .agg_hdr_within24_lanes(agg_hdr_within24_lanes_raw),
-          .agg_hdr_sync32(agg_hdr_sync32_raw),
-          .agg_hdr_info(agg_hdr_info_raw),
-          .agg_body_valid(agg_body_valid_raw),
-          .agg_body_ok_lanes(agg_body_ok_lanes_raw),
-          .agg_body_fail_lanes(agg_body_fail_lanes_raw),
-          .agg_body_trunc_lanes(agg_body_trunc_lanes_raw),
-          .agg_body_sync32(agg_body_sync32_raw),
-          .agg_body_info(agg_body_info_raw),
-          .agg_body_sync_low(agg_body_sync_low_raw),
-          .agg_terminal_low(agg_terminal_low_raw),
-          .ev_segment(ev_segment_raw),
-          .ev_last(ev_last_raw),
-          .ev_progress(ev_progress_raw),
-          .ev_terminal(ev_terminal_raw),
-          .tap_payload(tap_payload_raw),
-          .tap_crc(tap_crc_raw),
-          .tap_plain(tap_plain_raw),
-          .tap_byte_valid(tap_byte_valid_raw),
-          .tap_byte_data(rx_tap_byte_data_src),
-          .tap_byte_index(rx_tap_byte_index_src)
-      );
-    end
-  endgenerate
-  // Verdict pulses only while this PHY session is live; a cancel edge never
-  // emits a stale event. now is the same tag the decoder uses.
-  wire phy_live_src = phy_enabled_src && !phy_cancel_src && !phy_cfg_busy_src &&
-        !phy_cfg_rejected_src;
-  assign rx_ev_header_ok_src = phy_live_src ? ev_header_ok_raw : 4'd0;
-  assign rx_ev_body_ok_src = phy_live_src ? ev_body_ok_raw : 4'd0;
-  assign rx_ev_body_fail_src = phy_live_src ? ev_body_fail_raw : 4'd0;
-  assign rx_ev_truncated_src = phy_live_src ? ev_truncated_raw : 4'd0;
-  assign rx_tap_byte_valid_src = phy_live_src ? tap_byte_valid_raw : 4'd0;
-  assign rx_agg_hdr_valid_src = phy_live_src && (rx_ft2_link_src ? ft2_header_valid : agg_hdr_valid_raw);
-  assign rx_agg_hdr_lanes_src = rx_ft2_link_src ? 4'd1 : agg_hdr_lanes_raw;
-  assign rx_agg_hdr_agree_lanes_src = rx_ft2_link_src ? 4'd1 : agg_hdr_agree_lanes_raw;
-  assign rx_agg_hdr_within24_lanes_src = rx_ft2_link_src ? 4'd1 : agg_hdr_within24_lanes_raw;
-  assign rx_agg_hdr_sync32_src = rx_ft2_link_src ? ft2_anchor[31:0] : agg_hdr_sync32_raw;
-  assign rx_agg_hdr_info_src = rx_ft2_link_src ? ft2_info : agg_hdr_info_raw;
-  assign rx_agg_body_valid_src = phy_live_src && (rx_ft2_link_src ? (ft2_frame_done || ft2_truncated) : agg_body_valid_raw);
-  assign rx_agg_body_ok_lanes_src = rx_ft2_link_src ? {3'd0, ft2_body_pass} : agg_body_ok_lanes_raw;
-  assign rx_agg_body_fail_lanes_src = rx_ft2_link_src ? {3'd0, ft2_body_fail} : agg_body_fail_lanes_raw;
-  assign rx_agg_body_trunc_lanes_src = rx_ft2_link_src ? {3'd0, ft2_truncated} : agg_body_trunc_lanes_raw;
-  assign rx_agg_body_sync32_src = rx_ft2_link_src ? ft2_anchor[31:0] : agg_body_sync32_raw;
-  assign rx_agg_body_info_src = rx_ft2_link_src ? ft2_info : agg_body_info_raw;
-  assign rx_agg_body_sync_low_src = rx_ft2_link_src ? {18'd0, ft2_anchor[5:0]} : agg_body_sync_low_raw;
-  assign rx_agg_terminal_low_src = rx_ft2_link_src ? {18'd0, ft2_terminal[5:0]} : agg_terminal_low_raw;
-  assign rx_ev_segment_src = ev_segment_raw;
-  assign rx_crc32_src = phy_crc32_src;
+  assign rx_crc32_src  = phy_crc32_src;
   assign rx_cancel_src = !phy_live_src;
   // One-edge pulse whenever the chain marks a new input gap.
   reg [31:0] gap_seen_src;
@@ -1851,16 +1505,6 @@ module sle_pl_io_rx_control #(
         !source_fault_sticky_src && !observation_full_src;
   assign rx_epoch_src = source_epoch;
   assign rx_epoch_valid_src = source_epoch_valid && !source_fault;
-  // ADC is not backpressurable. Losing an admitted pair must never become
-  // silently renumbered continuous data. Normal configured RX always accepts.
-  always @(posedge l_clk) begin
-    if (!source_resetn) phy_backpressure_fault_src <= 0;
-    // Link setup (sync BCH/validation) is a bounded startup window; pairs
-    // dropped there become a marked gap. A rejected context faults below.
-    else if (sample_valid && phy_enabled_src && !rx_ft2_link_src && !phy_configure_src && !phy_cfg_busy_src &&
-                 !phy_ready_src)
-      phy_backpressure_fault_src <= 1;
-  end
   sle_pl_io_epoch_observer i_epoch (
       .l_clk(l_clk),
       .resetn(source_resetn),
@@ -1883,7 +1527,6 @@ module sle_pl_io_rx_control #(
       .epoch(source_epoch),
       .source_samples(source_samples)
   );
-  assign epoch_load_src = (state_src == WAIT_ANCHOR) && profile_live && observation_pair && !input_error;
   wire [31:0] state_word = {
     8'd0,
     (phy_enabled_src ? phy_mode_src : 4'b0000),
@@ -1917,6 +1560,41 @@ module sle_pl_io_rx_control #(
                       (phy_read_header && (source_fault || !phy_read_owner));
   wire load_header = phy_read_header || slot_header;
   wire clear_frame = clear_header || (phy_read_header && !phy_frame_valid_src);
+
+  wire copy_start = slot_header ||
+      (phy_read_header && !source_fault && phy_read_owner && phy_frame_valid_src);
+  sle_pl_io_rx_payload_ram #(
+      .SECURITY(SECURITY),
+      .RX_RETAIN_SLOTS(RX_RETAIN_SLOTS),
+      .RETAINED_IO_ONLY(RETAINED_IO_ONLY)
+  ) i_payload_ram (
+      .l_clk(l_clk),
+      .source_resetn(source_resetn),
+      .source_idle(state_src == IDLE),
+      .source_destroy(source_destroy),
+      .snapshot_release(snapshot_release),
+      .phy_ram_we_src(phy_ram_we_src),
+      .phy_ram_waddr_src(phy_ram_waddr_src),
+      .snapshot_scrub(snapshot_scrub),
+      .snapshot_destroyed(snapshot_destroyed),
+      .copy_start(copy_start),
+      .copy_byte(state_src == PHY_COPY && !copy_lost),
+      .copy_last(phy_copy_last_src),
+      .erase_done(state_src == SLOT_ERASE && !snapshot_scrub),
+      .phy_cancel_src(phy_cancel_src),
+      .phy_frame_valid_src(phy_frame_valid_src),
+      .phy_copy_addr_src(phy_copy_addr_src),
+      .phy_read_data_src(phy_read_data_src),
+      // CPU side, including the synchronized scrub indication
+      .s_axi_aclk(s_axi_aclk),
+      .scrub_cpu(snapshot_scrub_cpu[1]),
+      .rx_slot_read_cpu(rx_slot_read_cpu),
+      .fast_read_cpu(fast_read_cpu),
+      .phy_ram_re_cpu(phy_ram_re_cpu),
+      .rx_slot_addr_cpu(rx_slot_addr_cpu),
+      .s_axi_araddr(s_axi_araddr),
+      .phy_ram_rdata_cpu(phy_ram_rdata_cpu)
+  );
 
   wire transport_words_done;
   generate
@@ -2017,10 +1695,6 @@ module sle_pl_io_rx_control #(
       slot_copy_done_src <= 0;
       phy_copy_addr_src <= 0;
       phy_copy_length_src <= 0;
-      phy_ram_we_src <= 0;
-      phy_ram_waddr_src <= 0;
-      phy_ram_wdata_src <= 0;
-      phy_pack_src <= 0;
       phy_cfg_rejected_src <= 0;
     end else begin
       slot_request_src <= 0;
@@ -2028,7 +1702,6 @@ module sle_pl_io_rx_control #(
       // The queue still owns the frame until ACK, RELEASE and producer drain.
       slot_copy_done_src <= RX_RETAIN_SLOTS && cmd_command_src == SLOT_COMMAND &&
           copy_active && (copy_lost || state_src == PHY_POP);
-      phy_ram_we_src <= 0;
       if (phy_cfg_src) phy_cfg_rejected_src <= 0;
       else if (phy_cfg_reject_src) phy_cfg_rejected_src <= 1;
       phy_cfg_src   <= 0;
@@ -2112,20 +1785,7 @@ module sle_pl_io_rx_control #(
           PHY_ENABLE, PHY_RECONFIG: begin
             if (source_fault) result_src <= SOURCE_FAULT;
             else if (!profile_ok || raw_adc_reset || input_error) result_src <= BAD_PROFILE;
-            else if ((reconfig_src ? (!phy_enabled_src || !reconfig_mode_src) :
-                                     phy_enabled_src) ||
-                                 !source_epoch_valid || !source_anchored || !aligned_src ||
-                                 pack_hold_src || !cmd_flags_src || !epoch_matches
-                                 || |cmd_phy_arg_src[31:8] || (cmd_phy_arg_src[7] && !cmd_ft2_src) ||
-                (!cmd_ft2_src && (MULTIRATE_LINK ? |cmd_phy_link_src[31:30] :
-                      MULTIRATE_RX ? |cmd_phy_link_src[31:29] : |cmd_phy_link_src[31:26])) ||
-                    ((reconfig_src || (MULTIRATE && |cmd_phy_link_src[28:26])) &&
-                 (!rx_context_drained_source || snapshot_scrub || source_destroy)) ||
-                // Same context contract as sle_phy_frame_rx cfg_load.
-                (cmd_phy_link_src[24] ? cmd_phy_link_src[23:0] == 24'hffffff :
-                             (cmd_phy_link_src[23:0] != 24'hffffff || cmd_phy_link_src[25] ||
-                              cmd_phy_init_src != 32'h00555555)))
-              result_src <= BAD_STATE;
+            else if (bad_phy_request_src) result_src <= BAD_STATE;
             else begin
               if (!reconfig_src) phy_enabled_src <= 1;
               phy_cfg_src <= 1;
@@ -2135,7 +1795,7 @@ module sle_pl_io_rx_control #(
               phy_connect_src <= cmd_phy_link_src[24];
               phy_crc32_src <= cmd_phy_link_src[25];
               phy_lid_src <= cmd_phy_link_src[23:0];
-              ft2_rate_src <= ft2_rate(cmd_phy_link_src[31:30]);
+              ft2_rate_src <= cmd_ft2_rate_src;
               phy_init_src <= cmd_phy_init_src;
             end
             state_src <= DONE;
@@ -2158,7 +1818,6 @@ module sle_pl_io_rx_control #(
               if (phy_frame_valid_src) begin
                 phy_copy_addr_src <= 0;
                 phy_copy_length_src <= phy_frame_length_src;
-                phy_pack_src <= 0;
                 state_src <= RETAINED_IO_ONLY ? TRANSPORT_HEADER : phy_frame_length_src == 0 ? PHY_POP : PHY_WAIT;
               end else state_src <= RETAINED_IO_ONLY ? TRANSPORT_HEADER : DONE;
             end
@@ -2241,16 +1900,10 @@ module sle_pl_io_rx_control #(
           if (slot_code_src == 0 && cmd_phy_arg_src[2:0] == 0) begin
             phy_copy_addr_src <= 0;
             phy_copy_length_src <= phy_frame_length_src;
-            phy_pack_src <= 0;
             state_src <= phy_frame_length_src == 0 ? PHY_POP : PHY_WAIT;
           end else state_src <= snapshot_release ? SLOT_ERASE : DONE;
         end
-        SLOT_ERASE:
-        if (!snapshot_scrub) begin
-          phy_pack_src <= 0;
-          phy_ram_wdata_src <= 0;
-          state_src <= DONE;
-        end
+        SLOT_ERASE: if (!snapshot_scrub) state_src <= DONE;
         TRANSPORT_HEADER: begin
           if (transport_frame_present && copy_lost) begin
             result_src <= SOURCE_FAULT;
@@ -2269,12 +1922,6 @@ module sle_pl_io_rx_control #(
             result_src <= SOURCE_FAULT;
             state_src  <= DONE;
           end else begin
-            phy_pack_src <= phy_pack_next_src;
-            if (phy_copy_addr_src[1:0] == 3 || phy_copy_last_src) begin
-              phy_ram_we_src <= 1;
-              phy_ram_waddr_src <= phy_copy_addr_src[10:2];
-              phy_ram_wdata_src <= phy_pack_next_src;
-            end
             if (phy_copy_last_src) state_src <= PHY_SEAL;
             else begin
               phy_copy_addr_src <= phy_copy_addr_src + 1'b1;
