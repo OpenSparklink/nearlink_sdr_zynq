@@ -15,7 +15,7 @@ module sle_io_transport #(
     parameter integer RX_LMAC = 1,
     parameter integer TX_LMAC = 1,
     parameter integer CONTEXT_COUNT = 8,
-    parameter [255:0] BUILD_ID = 0,
+    parameter integer USE_BUILD_ID = 1,
     parameter integer DMA_MASTER = 0
 ) (
     // verilog_format: off
@@ -280,16 +280,24 @@ module sle_io_transport #(
     input wire [19:0] rx_agg_body_info_src,
     input wire [23:0] rx_agg_body_sync_low_src,
     input wire [23:0] rx_agg_terminal_low_src,
+    input wire dac_profile_ok,
     input wire dac_tick,
     tx_fence_src,
     other_take,
     output wire signed [15:0] dac_i,
     dac_q,
     output wire dac_active,
+    dac_expect_sample,
     dac_take,
     dac_last,
     output wire [16:0] dac_index
 );
+
+  // The board build supplies a constant module. Standalone simulations use zero.
+  wire [255:0] build_id;
+  if (USE_BUILD_ID) begin : board_identity
+    sle_io_build_id installed (.value(build_id));
+  end else assign build_id = 0;
 
   localparam [31:0] CONTEXT_MAGIC=32'h32434c53, FRAME_MAGIC=32'h32464c53,
     EVENT_MAGIC=32'h32454c53, CONTROL_MAGIC=32'h324b4c53, SECURITY_MAGIC=32'h32534c53;
@@ -963,6 +971,8 @@ module sle_io_transport #(
   wire [10:0] length = bank_wire_len[load_bank];
   localparam SEAL_READ = 44, SEAL_SEND = 45, SEAL_WAIT = 46, CIPHER_READ = 47, CIPHER_CAPTURE = 48;
   wire secure_offer_ready, secure_offer_done, secure_offer_failed, secure_offer_sn, secure_offer_nesn;
+  wire secure_offer_fire = state == FRAME_OFFER && !stop_inhibit && secure_offer &&
+      secure_offer_ready && sec_aes_idle;
   wire sec_byte_ready, sec_read_ready, sec_read_valid;
   wire [7:0] sec_read_data;
   wire byte_ready;
@@ -1311,7 +1321,7 @@ module sle_io_transport #(
                               (!MULTIRATE_LINK || (bound_rate == rx_link_rate_cpu &&
                               bound_ft1_a2_16 == rx_ft1_a2_16_cpu &&
                               (bound_rate == 0 || (access16 ? (mode == 3 || mode_bidir) : mode_bidir))));
-  wire dac_path_ok = epoch_valid_src;
+  wire dac_path_ok = epoch_valid_src && dac_profile_ok;
   sle_phy_lmac_tx #(
       .LONG_TX(LONG_TX),
       .MULTIRATE(MULTIRATE_LINK),
@@ -1403,6 +1413,7 @@ module sle_io_transport #(
       .dac_take(dac_take),
       .dac_last(dac_last),
       .dac_active(dac_active),
+      .dac_expect_sample(dac_expect_sample),
       .dac_index(dac_index),
       .frame_take_valid(rx_lmac_take_src),
       .frame_take_id(frame_take_id),
@@ -2100,7 +2111,7 @@ module sle_io_transport #(
   end
 
   always @* begin
-    if (read_build_id) read_data_bank[0] = BUILD_ID[s_axi_araddr[4:2]*32+:32];
+    if (read_build_id) read_data_bank[0] = build_id[s_axi_araddr[4:2]*32+:32];
     else
       case (s_axi_araddr[6:2])
         5'h00: read_data_bank[0] = 32'h31494c53;
@@ -3238,7 +3249,7 @@ module sle_io_transport #(
         FRAME_OFFER:
         if (stop_inhibit) finish(6);
         else if (secure_offer) begin
-          if (secure_offer_ready) begin
+          if (secure_offer_fire) begin
             byte_index <= 0;
             state <= SEAL_READ;
           end
@@ -3924,7 +3935,7 @@ module sle_io_transport #(
         .cpu_clk(s_axi_aclk),
         .cpu_resetn(s_axi_aresetn),
         .clear_cpu(clearing || erase_active_cpu || stop_config_clear || quarantined || !bound),
-        .request_cpu(state == FRAME_OFFER && !stop_inhibit && sec_aes_idle && secure_offer),
+        .request_cpu(secure_offer_fire),
         .frame_cpu(bank_tag[load_bank]),
         .generation_cpu(bank_generation[load_bank]),
         .switch_src(RESIDENT && switch_accepted),
@@ -3995,20 +4006,4 @@ module sle_io_transport #(
             sec_tx_read_index_src, sec_tx_read_accept_src, sec_tx_access_settled_src} = 0;
   end
 
-endmodule
-
-(* keep_hierarchy = "yes" *) module sle_io_staging_ram (
-    input wire clk,
-    input wire [3:0] we,
-    input wire [9:0] waddr,
-    input wire [31:0] wdata,
-    input wire [9:0] raddr,
-    output reg [31:0] rdata
-);
-  (* ram_style = "block" *) reg [31:0] mem[0:1023];
-  integer i;
-  always @(posedge clk) begin
-    for (i = 0; i < 4; i = i + 1) if (we[i]) mem[waddr][i*8+:8] <= wdata[i*8+:8];
-    rdata <= mem[raddr];
-  end
 endmodule

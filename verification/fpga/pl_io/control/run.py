@@ -299,7 +299,17 @@ def transport(sim, args):
     sources = [
         *aes,
         RTL / 'sle_phy_ft2_rx.v',
+        RTL / 'sle_phy_ft2_rx_shared.v',
+        RTL / 'sle_phy_ft2_eye_phase.v',
         RTL / 'sle_phy_ft2_front.v',
+        RTL / 'sle_phy_ft2_symbol_rx.v',
+        RTL / 'sle_phy_ft2_raw_rx.v',
+        RTL / 'sle_phy_ft2_capture.v',
+        RTL / 'sle_phy_ft2_product.v',
+        RTL / 'sle_phy_ft2_channel_filter.v',
+        RTL / 'sle_phy_ft2_cosine.v',
+        RTL / 'sle_phy_ft2_carrier.v',
+        RTL / 'sle_phy_ft2_iq_history.v',
         HERE / 'axi3_dma_memory.sv',
         HERE / 'tb_io_transport.sv',
     ]

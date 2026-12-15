@@ -43,7 +43,7 @@ module tb_lmac_tx #(
   wire [3:0] reply_token = 4'hb;
   wire current_bank = 0;
   wire [1:0] prepared_nesn = 2'b10;
-  wire rx_groups_drained, dac_take, dac_last, dac_active, frame_take_valid;
+  wire rx_groups_drained, dac_take, dac_last, dac_active, dac_expect_sample, frame_take_valid;
   wire signed [15:0] dac_i, dac_q;
   wire [16:0] dac_index;
   wire [15:0] frame_take_id;
@@ -95,6 +95,7 @@ module tb_lmac_tx #(
       end
       if (frame_take_valid !== (dac_take && count == 0 && expected_tag != 0))
         $fatal(1, "owner pulse");
+      if (dac_take && dac_expect_sample !== 1'b1) $fatal(1, "unexpected DAC take");
       if (dac_take) begin
         if (!dac_active || !dac_tick || count>=expected_count || dac_index !== count[16:0] ||
                 frame_take_id !== expected_tag || dac_last !== (count==expected_count-1) ||

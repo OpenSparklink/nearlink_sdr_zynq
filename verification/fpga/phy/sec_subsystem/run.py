@@ -60,10 +60,11 @@ def check(sim, top, args):
     import vectors
 
     sources = [*aes8_sources(args.aes8_source), RTL / "sle_sec_aes8.v"]
+    ecdh = [RTL / f"sle_sec_{name}.v" for name in ("p256_field", "ecdh_p256", "drbg")]
     if top == "tb_sec_ecdh":
         vectors.write_ecdh(sim.out)
         return run(
-            [*sources, RTL / "sle_sec_ecdh_p256.v", RTL / "sle_sec_drbg.v"],
+            [*sources, *ecdh],
             marker="PASS P-256 ECDH",
         )
     if top in ("tb_sec_kdf", "tb_sec_subsystem"):
@@ -71,7 +72,7 @@ def check(sim, top, args):
         if top == "tb_sec_kdf":
             vectors.write_kdf(sim.out)
             return run(sources, marker="PASS command rejection")
-        sources.extend(RTL / f"sle_sec_{name}.v" for name in ("key_vault", "ecdh_p256", "drbg"))
+        sources.extend([RTL / "sle_sec_key_vault.v", *ecdh])
         sources.append(CONTROL / "sle_sec_subsystem.v")
         vectors.write_vectors(sim.out)
         sim.lint(sources)
@@ -80,7 +81,9 @@ def check(sim, top, args):
             sources, params={"TWO_PEERS": 0}, marker="PASS: SEC subsystem standalone regression"
         )
 
-    sources.extend([RTL / "sle_sec_aes8_cdc.v", RTL / "sle_sec_ccm.v"])
+    sources.extend(
+        [RTL / "sle_sec_aes8_cdc.v", RTL / "sle_sec_ccm_word_ram.v", RTL / "sle_sec_ccm.v"]
+    )
     if top in ("tb_aes8_cdc", "tb_ccm_cdc_clear"):
         for reset in (0, 1):
             run(sources, params={"RESET_RELEASE": reset})

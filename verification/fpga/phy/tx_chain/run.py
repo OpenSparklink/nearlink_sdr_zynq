@@ -29,8 +29,9 @@ def main():
             )
             print(sim.simulate(image, marker="PASS").strip())
         if args.dac:
-            from check_multirate import check_dac
+            from check_multirate import NAMES, check_dac
 
+            NAMES.extend(("sle_phy_dac_boundary.v", "sle_phy_dac_hold.v"))
             for multirate in (False, True):
                 check_dac(sim, multirate)
 

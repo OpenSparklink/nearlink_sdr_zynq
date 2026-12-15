@@ -59,6 +59,7 @@ module sle_phy_dac_stream #(
     output wire dac_last,
     output wire [16:0] dac_index,
     output wire dac_active,
+    output wire dac_expect_sample,
     // DAC sharing: running = emitting a frame; starting = would take
     // its first sample on this tick if given one. Waiting for a gate is neither.
     output wire dac_running,
@@ -167,8 +168,9 @@ module sle_phy_dac_stream #(
   wire sink_bad_last = fifo_last != (sink_samples == expected_d - 1'b1);
   assign dac_active = consume_state && drstn && !stop_pending_d && !flush_sync_d[1] &&
         dac_profile_ok && !clock_stalled_d;
-  assign dac_take = dac_active && dac_tick && cadence_ok && fifo_d_valid && !sink_bad_last &&
-        release_ok;
+  // A gated job owns the DAC before its first sample is due.
+  assign dac_expect_sample = dac_active && release_ok;
+  assign dac_take = dac_expect_sample && dac_tick && cadence_ok && fifo_d_valid && !sink_bad_last;
   assign dac_running = dac_active && d_state == D_RUN;
   assign dac_starting = dac_active && d_state == D_FIRST && fifo_d_valid && release_ok;
   assign dac_i = dac_take ? fifo_data[15:0] : 16'sd0;

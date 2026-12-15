@@ -24,7 +24,23 @@ def main():
     tx = parser.parse_args().tx_replay.resolve()
     with workspace() as out:
         sim = Runner(out)
-        sources = ("ft2_rx", "ft2_front", "ft2_layout", "polar_sc", "polar_rank")
+        sources = (
+            "ft2_rx",
+            "ft2_rx_shared",
+            "ft2_eye_phase",
+            "ft2_front",
+            "ft2_symbol_rx",
+            "ft2_raw_rx",
+            "ft2_capture",
+            "ft2_product",
+            "ft2_channel_filter",
+            "ft2_cosine",
+            "ft2_carrier",
+            "ft2_iq_history",
+            "ft2_layout",
+            "polar_sc",
+            "polar_rank",
+        )
         image = sim.compile(
             "tb_ft2_rx", [*(RTL / f"sle_phy_{name}.v" for name in sources), HERE / "tb_ft2_rx.sv"]
         )

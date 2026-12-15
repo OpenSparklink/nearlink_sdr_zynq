@@ -17,7 +17,8 @@ module tb_dac_stream;
   reg [15:0] job_id = 16'h9180;
   wire [15:0] job_epoch = 16'hdeed, job_frame_id = job_id ^ 16'hacbd;
   wire [16:0] job_samples = 35;
-  wire source_profile_ok = 1, dac_profile_ok = 1, now_valid = 1;
+  wire source_profile_ok = 1, now_valid = 1;
+  wire dac_profile_ok, dac_expect_sample, underflow;
   wire job_ready, producer_cancel, job_reject, busy, done, result_valid, s_ready;
   wire [3:0] result_code;
   wire [15:0] result_epoch, result_job_id, sink_epoch, sink_job_id, frame_take_id;
@@ -33,9 +34,33 @@ module tb_dac_stream;
   wire signed [15:0] dac_i, dac_q;
   wire dac_resetn;
   sle_phy_dac_stream dut (.*);
+  sle_phy_dac_boundary boundary (
+      .dac_clk(dac_clk),
+      .resetn(resetn),
+      .raw_reset(1'b0),
+      .enable_mask(4'b0011),
+      .valid_i(dac_tick),
+      .valid_q(dac_tick),
+      .stream_i(dac_i),
+      .stream_q(dac_q),
+      .stream_take(dac_take),
+      .stream_active(dac_active),
+      .stream_expect(dac_expect_sample),
+      .profile_ok(dac_profile_ok),
+      .underflow(underflow)
+  );
 
+  integer gate_ticks = 0, underruns = 0;
   always @(posedge s_clk) if (s_valid && s_ready) sent <= sent + 1;
   always @(posedge dac_clk) begin
+    if (dac_active && dac_tick && job_gate && !received && now != job_gate_time) begin
+      gate_ticks++;
+      if ({dac_expect_sample, underflow} !== 2'b00) $fatal(1, "underflow before gate");
+    end
+    if (dac_running && dac_tick && !dut.fifo_d_valid) begin
+      underruns++;
+      if (underflow !== 1'b1) $fatal(1, "empty FIFO did not signal underflow");
+    end else if (dac_resetn && underflow !== 1'b0) $fatal(1, "spurious underflow");
     if (frame_take_valid !== (dac_take && received == 0)) $fatal(1, "frame take");
     if (dac_take) begin
       if (!dac_tick || !dac_active || dac_index !== received[16:0] ||
@@ -85,6 +110,14 @@ module tb_dac_stream;
     result(0, 35);
     start_job(1, now + 100);
     result(0, 35);
+    if (!gate_ticks) $fatal(1, "gate wait not exercised");
+    // Stop producing after prefill and let the real FIFO drain mid-frame.
+    start_job(0, 0);
+    wait (sent == 20);
+    @(negedge s_clk);
+    s_valid = 0;
+    result(3, 20);
+    if (underruns != 1) $fatal(1, "expected one FIFO underrun");
     @(negedge dac_clk);
     now = 32'hffff_ff80;
     start_job(1, 32'h0000_0040);
@@ -115,7 +148,8 @@ module tb_dac_stream;
     result(7, 0);
     start_job(0, 0);
     result(0, 35);
-    $display("PASS dac_stream immediate gated wrap late cancel cadence clock_stall recovery");
+    $display(
+        "PASS dac_stream immediate gated underrun wrap late cancel cadence clock_stall recovery");
     $finish;
   end
   initial #300000 $fatal(1, "timeout");
@@ -247,6 +281,7 @@ module tb_dac_stream_multirate;
       .dac_last(dac_last),
       .dac_index(dac_index),
       .dac_active(),
+      .dac_expect_sample(),
       .sink_samples(),
       .sink_last_consumed(sink_last_consumed),
       .sink_epoch(sink_epoch),

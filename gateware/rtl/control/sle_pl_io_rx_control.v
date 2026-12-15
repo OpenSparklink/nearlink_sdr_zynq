@@ -102,6 +102,8 @@ module sle_pl_io_rx_control #(
     // Queue-local ordered FREEZE bundle on l_clk.
     output wire rx_freeze_queue,
     rx_freeze_keep_window_queue,
+    output wire io_resetn_src,
+    output wire io_clock_fault_cpu,
     input wire l_clk,
     input wire raw_adc_reset,
     input wire [3:0] actual_enable_mask,
@@ -620,6 +622,8 @@ module sle_pl_io_rx_control #(
     probe_pending_cpu,
     health_armed_cpu
   };
+  assign io_resetn_src = source_resetn;
+  assign io_clock_fault_cpu = clock_timeout_cpu;
   assign health_fault_cpu = |(health_word & 32'h0000009c);
   always @(posedge s_axi_aclk) begin
     if (!cpu_resetn) begin

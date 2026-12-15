@@ -12,6 +12,7 @@ module sle_phy_dac_boundary (
     input wire signed [15:0] stream_q,
     input wire stream_take,
     input wire stream_active,
+    input wire stream_expect,
     output wire tick,
     output wire profile_ok,
     output wire signed [15:0] dac_i,
@@ -20,9 +21,8 @@ module sle_phy_dac_boundary (
 );
   assign tick = valid_i && valid_q;
   assign profile_ok = !raw_reset && enable_mask == 4'b0011 && valid_i == valid_q;
-  // Report an actual requested, active sample that could not be supplied.
-  // Intentional idle/cancel does not become a fabricated underrun.
-  assign underflow = stream_active && tick && !stream_take;
+  // An active stream can still be waiting for its scheduled first tick.
+  assign underflow = stream_expect && tick && !stream_take;
   sle_phy_dac_hold held_word (
       .dac_clk(dac_clk),
       .resetn(resetn),

@@ -113,6 +113,7 @@ ad_connect sle_io_transport/dac_i sle_phy_dac_boundary/stream_i
 ad_connect sle_io_transport/dac_q sle_phy_dac_boundary/stream_q
 ad_connect sle_io_transport/dac_take sle_phy_dac_boundary/stream_take
 ad_connect sle_io_transport/dac_active sle_phy_dac_boundary/stream_active
+ad_connect sle_io_transport/dac_expect_sample sle_phy_dac_boundary/stream_expect
 ad_connect sle_phy_dac_boundary/dac_i axi_ad9361/dac_data_i0
 ad_connect sle_phy_dac_boundary/dac_q axi_ad9361/dac_data_q0
 ad_connect GND axi_ad9361/dac_data_i1

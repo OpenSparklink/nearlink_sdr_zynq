@@ -281,7 +281,8 @@ module tb_io_transport #(
   wire rx_fast_permit_cpu, rx_fast_exclusive_cpu, rx_reconfig_permit_cpu;
   wire reservation_enable_src, epoch_valid_src, sample_valid_src, rx_phy_ready_src;
   wire signed [15:0] dac_i, dac_q;
-  wire dac_take, dac_last, dac_active;
+  wire dac_take, dac_last, dac_active, dac_expect_sample, dac_profile_ok, dac_underflow;
+  wire io_resetn_src, io_clock_fault_cpu;
   wire [16:0] dac_index;
   reg [31:0] fast_iq[0:131071];
   reg fast_play = 0;
@@ -299,6 +300,9 @@ module tb_io_transport #(
       .stream_q(dac_q),
       .stream_take(dac_take),
       .stream_active(dac_active),
+      .stream_expect(dac_expect_sample),
+      .profile_ok(dac_profile_ok),
+      .underflow(dac_underflow),
       .dac_i(physical_i),
       .dac_q(physical_q)
   );
@@ -416,6 +420,7 @@ module tb_io_transport #(
       .*
   );
   sle_io_transport #(
+      .USE_BUILD_ID(0),
       .LONG_TX(LONG_TX),
       .DMA_MASTER(DMA),
       .FT2_LINK(FT2_LINK),
@@ -447,8 +452,9 @@ module tb_io_transport #(
       .s_axi_rresp(rresp[0]),
       .s_axi_rvalid(rvalid[0]),
       .s_axi_rready(rready && select == 0),
-      .source_resetn(rx.source_resetn),
-      .clock_fault_cpu(rx.clock_timeout_cpu),
+      .source_resetn(io_resetn_src),
+      .clock_fault_cpu(io_clock_fault_cpu),
+      .dac_profile_ok(dac_profile_ok),
       .dac_tick(pair_tick),
       .other_take(1'b0),
       .tx_fence_src(1'b0),
@@ -1503,7 +1509,20 @@ module tb_io_transport #(
         rx_lmac_security_src[461:384] !== {39'd1,39'd1} ||
         rx_lmac_counters_src !== {40'd1,40'd1})
       $fatal(1, "direct upgrade changed live counters");
-    put_frame(0, 1, 0, 'h21);
+    // Hold the shared AES busy while the TX binding is ready, then release it.
+    fork
+      put_frame(0, 1, 0, 'h21);
+      begin
+        wait (io.state == io.FRAME_OFFER && io.secure_offer && io.secure_offer_ready);
+        force io.sec_aes_idle = 1'b0;
+        repeat (3) begin
+          @(negedge s_axi_aclk);
+          if (io.state !== io.FRAME_OFFER || io.secure_offer_fire !== 1'b0)
+            $fatal(1, "secure offer advanced while AES busy");
+        end
+        release io.sec_aes_idle;
+      end
+    join
     if ({io.payload[1], io.payload[0]} !== TX_COUNTER_1) $fatal(1, "upgraded TX nonce");
   endtask
   task check_first_install;
@@ -1893,6 +1912,8 @@ module tb_io_transport #(
   // One FT1 A2 burst per rate, through the board's ADC pins and AXI mailbox.
   // The last partial word must contain zero padding, as required by READ2.
   always @(posedge l_clk) begin
+    if (dac_active && !dac_expect_sample && dac_underflow !== 1'b0)
+      $fatal(1, "DAC underflow before gate");
     if (fast_play && pair_tick) fast_index <= fast_index + 1;
     if (rx_fast_exclusive_cpu && (dac_take || dac_active || io.bound))
       $fatal(1, "exclusive RX drove DAC or acquired BIND");

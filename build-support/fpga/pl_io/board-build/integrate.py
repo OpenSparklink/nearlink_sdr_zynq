@@ -27,7 +27,17 @@ RX_RTL = (
 FT2_LINK_RX_RTL = (
     'sle_phy_ft2_sync.v',
     'sle_phy_ft2_front.v',
+    'sle_phy_ft2_symbol_rx.v',
+    'sle_phy_ft2_raw_rx.v',
+    'sle_phy_ft2_capture.v',
+    'sle_phy_ft2_product.v',
+    'sle_phy_ft2_channel_filter.v',
+    'sle_phy_ft2_cosine.v',
+    'sle_phy_ft2_carrier.v',
+    'sle_phy_ft2_iq_history.v',
     'sle_phy_ft2_rx.v',
+    'sle_phy_ft2_rx_shared.v',
+    'sle_phy_ft2_eye_phase.v',
     'sle_phy_ft2_layout.v',
     'sle_phy_polar_sc.v',
     'sle_phy_polar_rank.v',
@@ -101,36 +111,39 @@ def omit_unused_tdd_and_tx(bd):
     )
 
 
-def transport_build_source(s, digest):
-    """Expose the board DAC qualification and install the little-endian digest."""
-    s = replace_once(s, ',\n    parameter [255:0] BUILD_ID = 0', '')
-    s = replace_once(s, '    input wire dac_tick,', '    input wire dac_profile_ok, dac_tick,')
-    s = replace_once(
-        s,
-        'wire dac_path_ok = epoch_valid_src;',
-        'wire dac_path_ok = epoch_valid_src && dac_profile_ok;',
-    )
-    return replace_once(
-        s,
-        '\n  localparam [31:0] CONTEXT_MAGIC',
-        f"\n  localparam [255:0] BUILD_ID = 256'h{digest[::-1].hex()};\n\n"
-        '  localparam [31:0] CONTEXT_MAGIC',
-    )
+class BuildIdTemplate:
+    """In-memory source for the generated module, hashed before digest installation."""
+
+    def read_text(self):
+        return """// SPDX-License-Identifier: AGPL-3.0-only
+module sle_io_build_id (
+    output wire [255:0] value
+);
+  localparam [255:0] BUILD_ID = 0;
+  assign value = BUILD_ID;
+endmodule
+"""
+
+    def read_bytes(self):
+        return self.read_text().encode()
+
+
+def install_build_id(template, digest):
+    return replace_once(template, 'BUILD_ID = 0;', f"BUILD_ID = 256'h{digest[::-1].hex()};")
 
 
 def io_build_target():
-    return (
-        'library/sle_io_transport/sle_io_transport.v',
-        ROOT / 'gateware/rtl/control/sle_io_transport.v',
-        transport_build_source,
-    )
+    return 'library/sle_io_transport/sle_io_build_id.v', BuildIdTemplate(), install_build_id
 
 
 def stage_io_transport(out, ft2_link, aes8_sources):
     dest = out / 'library/sle_io_transport'
     dest.mkdir()
+    name, template, _ = io_build_target()
+    (out / name).write_bytes(template.read_bytes())
     for name in (
         'transport',
+        'staging_ram',
         'coordinator',
         'retire',
         'rx_owner',
@@ -144,7 +157,7 @@ def stage_io_transport(out, ft2_link, aes8_sources):
     control = ROOT / 'gateware/rtl/control'
     for name in ('sle_io_sec_tx.v', 'sle_io_security.v', 'sle_sec_subsystem.v'):
         shutil.copy2(control / name, dest)
-    for name in ('aes8', 'cmac', 'kdf', 'key_vault', 'ecdh_p256', 'drbg', 'trng'):
+    for name in ('aes8', 'cmac', 'kdf', 'key_vault', 'p256_field', 'ecdh_p256', 'drbg', 'trng'):
         shutil.copy2(ROOT / 'gateware/rtl/phy' / f'sle_sec_{name}.v', dest)
     for source in aes8_sources:
         shutil.copy2(source, dest)
@@ -388,6 +401,7 @@ def main():
     if aes8_manifest:
         for name in (
             'sle_sec_aes8.v',
+            'sle_sec_ccm_word_ram.v',
             'sle_sec_ccm.v',
             'sle_sec_aes8_cdc.v',
             'sle_sec_shared_ccm.v',
@@ -483,21 +497,6 @@ def main():
                 f'SELF_MASK_TAIL_PAIRS={a.self_mask_tail_pairs}\n'
             )
         f.write('\nsource $ad_hdl_dir/pl_io-ant/io_transport_bd.tcl\n')
-    # Tap existing synchronized reset and health for Transport.
-    staged = dest / 'sle_pl_io_rx_control.v'
-    tapped = replace_once(
-        staged.read_text(),
-        '    input wire l_clk,',
-        '    output wire io_resetn_src, io_clock_fault_cpu,\n    input wire l_clk,',
-    )
-    tapped = replace_once(
-        tapped,
-        '  assign health_fault_cpu =',
-        '    assign io_resetn_src = source_resetn;\n'
-        '    assign io_clock_fault_cpu = clock_timeout_cpu;\n'
-        '  assign health_fault_cpu =',
-    )
-    staged.write_text(tapped)
     if a.vcxo_clock:
         clock = out / 'pl_io-ant/vcxo_clock.xdc'
         clock.write_text(
@@ -781,7 +780,7 @@ def main():
         },
     }
     digest = hashlib.sha256(json.dumps(io_manifest, sort_keys=True).encode()).digest()
-    # A BD parameter cannot carry 256 bits: install a localparam in the staged copy.
+    # Keep the 256-bit digest out of BD parameters and the transport RTL.
     name, _, transform = io_build_target()
     io_rtl = out / name
     io_rtl.write_text(transform(io_rtl.read_text(), digest))
