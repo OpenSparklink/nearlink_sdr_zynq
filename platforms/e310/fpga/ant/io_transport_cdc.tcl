@@ -3,9 +3,11 @@
 # run on this net; CPU-side transports cross through the following mailboxes.
 set transport_root {.*/sle_io_transport/inst/}
 set transport_sync {
-  snap_req_sync snap_ack_sync epoch_sync quiet_sync retained_sync retained_sched_sync resident_sync switch_stop_sync erase_sync erase_return bidir_sync quar_sync_src
-  bound_rate_req_sync_src bound_rate_ack_sync_cpu owner_ready_sync owner_fault_sync retire_sync retire_return launch_sync
-  launch_return elapsed_sync format_sync ft2_format_sync health_sync stop_req_sync stop_ack_sync
+  time_window/(snap_req_sync|snap_ack_sync)
+  events/(launch_sync|launch_return|elapsed_sync|format_sync)
+  epoch_sync quiet_sync retained_sync retained_sched_sync resident_sync switch_stop_sync erase_sync erase_return bidir_sync quar_sync_src
+  bound_rate_req_sync_src bound_rate_ack_sync_cpu owner_ready_sync owner_fault_sync retire_sync retire_return
+  ft2_format_sync health_sync stop_req_sync stop_ack_sync
   switch_mailbox/(req_sync|ack_sync|close_sync|grant_sync)
   rx_owner/(request_sync_src|ack_sync_cpu) tx_owner/(request_sync|ack_sync)
   timed_phy[./]reservation/(request_sync_src|cancel_sync_src|install_ack_sync_src|done_sync_cpu|install_sync_cpu|gate_sync_cpu|gate_ack_sync_src)
@@ -74,10 +76,10 @@ set_false_path -to [get_pins -of_objects $releases -filter {REF_PIN_NAME == CLR}
 foreach {name width from_expr to_expr} {
   switch_reply_timing 32 {reply_timing_cpu} {reply_timing_src}
   switch_cancel 1 {switch_mailbox/cancelled_exec} {switch_mailbox/cancelled}
-  time_absolute 64 {snap_now} {snap_now_cpu}
-  time_snapshot 0 {snap_(epoch|base|relative|flags|drops)} {snap_(epoch|base|relative|flags|drops)_cpu}
-  launch_timestamp 32 {prepare_source} {prepared_at}
-  final_snapshot 0 {(final_(valid|take|obs|len|gen|link|link_bits|link_seq|ack|ack_tag|secure|plain_duplicate|counters)|selected_reply_id|transmitter/(first_take32|last_take32))} {(final_(valid|take|obs|len|gen|link|link_bits|link_seq|ack|ack_tag|secure|plain_duplicate|counters|first_take|last_take)|selected_reply_id)_cpu}
+  time_absolute 64 {time_window/snap_now} {time_window/snap_now_cpu}
+  time_snapshot 0 {time_window/snap_(epoch|base|relative|flags|drops)} {time_window/snap_(epoch|base|relative|flags|drops)_cpu}
+  launch_timestamp 32 {events/prepare_source} {events/prepared_at}
+  final_snapshot 0 {(events/(final_(valid|take|obs|len|gen|link|link_bits|link_seq|ack|ack_tag|secure|plain_duplicate|counters)|selected_reply_id)|transmitter/(first_take32|last_take32))} {events/(final_(valid|take|obs|len|gen|link|link_bits|link_seq|ack|ack_tag|secure|plain_duplicate|counters|first_take|last_take)|selected_reply_id)_cpu}
   event_epoch 16 {event_epoch} {reply_epoch_src}
   event_base 32 {event_base} {event_base_src}
   reply_event 0 {(win_open|win_last|target_time|pre|event_options|primary_bank|lookahead)} {reply_(win_lo|win_hi|comp|pre|options|primary|lookahead)_src}
@@ -114,14 +116,14 @@ foreach dir {waddr raddr} {
 # Include CE and RAM write-data endpoints for the result ring.
 foreach {clock fields} {
   rx_clk {
-    bound_rate_cpu event_end rx_seed retire_mask erase_target snap_initial bank_tag keep_window
+    bound_rate_cpu event_end rx_seed retire_mask erase_target snap_initial banks/bank_tag keep_window
     switch_mailbox/hold rx_owner/(bundle_cpu|command_clear_cpu|command_upgrade_cpu|bidirectional_hold)
     tx_owner/bundle_cpu origin_relative target_time
     transmitter/arm_tag
     transmitter/bridge/(epoch_hold_s|id_hold_s|expected_hold_s|gate_hold_s|gate_time_hold_s|frame_hold_s)
   }
   clk_fpga_0 {
-    retire_failed launch_source stop_snapshot_src
+    retire_failed events/launch_source stop_snapshot_src
     rx_owner/success_src tx_owner/answer_(failed|sn|nesn)
     reply_executor/(fire_time32|fire_bank|fire_flip|fire_tag|done_tag|done_code)
     transmitter/bridge/(sink_epoch|sink_job_id|sink_samples|sink_last_consumed|sink_code|first_time_d)

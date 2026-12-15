@@ -202,6 +202,21 @@ def check_elf(data, executable):
                 raise ValueError('board executable must be static (no DYNAMIC/INTERP)')
 
 
+def verify_proof_inputs(name, entry, proof):
+    """Bind both test snapshots to the reviewed files before accepting a result."""
+    inputs = entry.get("inputs")
+    if not isinstance(inputs, dict) or not inputs:
+        raise ValueError(f"{name}: missing proof input identities")
+    for field in ("inputs", "inputs_after"):
+        if proof.get(field) != inputs:
+            raise ValueError(f"{name}: missing or mismatched proof {field}")
+    for path, expected in inputs.items():
+        if not path or not isinstance(path, str) or not Path(path).is_file():
+            raise ValueError(f"{name}: invalid proof input {path!r}")
+        if sha(Path(path).read_bytes()) != expected:
+            raise ValueError(f"{name}: proof input changed {path}")
+
+
 def secure_queue_proof_valid(proof):
     """Require the actual queue cases, not merely a count of output strings."""
     import re
@@ -814,17 +829,14 @@ echo 'PASS: four finite no-EVENT recovery cases; G/T and RX stress still TODO(HI
         data = Path(entry["path"]).read_bytes()
         require(sha(data) == entry["sha256"], "proof changed " + name)
         proof = json.loads(data)
+        verify_proof_inputs(name, entry, proof)
         passed = proof.get("status", proof.get("result")) == "PASS"
         if name == "driver":
             passed = proof.get("exit_code") == 0 and (
                 proof.get("source_unchanged") is True or (minimal and passed)
             )
         if name == "SECURE-DATA":
-            passed = (
-                passed
-                and proof.get("secure_data", {}).get("cases") == 7
-                and proof.get("inputs") == proof.get("inputs_after")
-            )
+            passed = passed and proof.get("secure_data", {}).get("cases") == 7
             passed = (
                 passed
                 and proof.get("secure_secure_reply", {}).get("cases") == 2
@@ -835,17 +847,12 @@ echo 'PASS: four finite no-EVENT recovery cases; G/T and RX stress still TODO(HI
                 == dict(empty_self=True, protected_peer=True, counters=True, teardown=True)
             )
         if name == "SECURE-ACTIVATE":
-            passed = (
-                passed
-                and proof.get("inputs") == proof.get("inputs_after")
-                and proof.get("secure_activation")
-                == dict(
-                    cases=5,
-                    same_connection=True,
-                    preserve_owner=True,
-                    public_results=True,
-                    erasure=True,
-                )
+            passed = passed and proof.get("secure_activation") == dict(
+                cases=5,
+                same_connection=True,
+                preserve_owner=True,
+                public_results=True,
+                erasure=True,
             )
         if name == "SECURE-NATIVE":
             passed = (
@@ -857,17 +864,10 @@ echo 'PASS: four finite no-EVENT recovery cases; G/T and RX stress still TODO(HI
             passed = passed and secure_queue_proof_valid(proof)
         if name == "LMAC-BIDIR":
             passed = passed and proof.get("lmac_bidirectional", {}).get("cases") == 5
-            passed = (
-                passed
-                and proof["lmac_bidirectional"].get("security_datapath") is True
-                and proof.get("inputs") == proof.get("inputs_after")
-            )
+            passed = passed and proof["lmac_bidirectional"].get("security_datapath") is True
         if name == "LMAC-mirror":
             passed = passed and proof.get("cases") == 13
         require(passed, "proof failed " + name)
-        require(entry.get("inputs"), "missing proof input identities " + name)
-        for path, expected in entry["inputs"].items():
-            require(sha(Path(path).read_bytes()) == expected, "proof input changed " + path)
     for name, entry in admission.get("artifacts", {}).items():
         require(
             sha(Path(entry["path"]).read_bytes()) == entry["sha256"],

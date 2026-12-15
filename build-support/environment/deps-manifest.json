@@ -36,8 +36,8 @@
     "mbedtls": {
       "target": "third-party/mbedtls-3.6.7",
       "archive": "mbedtls-3.6.7.tar.bz2",
-      "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/v3.6.7/mbedtls-3.6.7.tar.bz2",
-      "archive_sha256": null,
+      "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2",
+      "archive_sha256": "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6",
       "files_sha256": {
         "include/mbedtls/build_info.h": "4bb715278f3199298220b930514ace4f461ed0e9ff27b656d6e2616a1ca3287f",
         "library/aes.c": "f30e6b7139527b41c32f68cc5430ceafa213e7fdf7a39bf4981f6a20cd0e77a1",
@@ -57,7 +57,7 @@
     "zlib": {
       "target": "toolchains/zlib-1.3.2/archives/zlib-1.3.2.tar.gz",
       "archive": "zlib-1.3.2.tar.gz",
-      "url": "https://zlib.net/zlib-1.3.2.tar.gz",
+      "url": "https://zlib.net/fossils/zlib-1.3.2.tar.gz",
       "archive_sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"
     },
     "arm-gnu-toolchain": {

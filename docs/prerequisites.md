@@ -31,13 +31,21 @@ python3 -B -c 'import sys, tarfile; assert sys.version_info >= (3, 11) and hasat
 | --- | --- |
 | Rust/C 软件栈 | rustup、Clang 和 libclang（`bindgen` 生成绑定，Debian 系可装 `clang libclang-dev`）。编译 zlib 还需下一行的模拟器 |
 | ARMv7 测试 | 软件栈测试可用 `QEMU_ARM=qemu-arm`。zlib 脚本固定调用 `/usr/bin/qemu-arm-static`，安装提供此路径的包（如 `qemu-user-static`）并用 `test -x /usr/bin/qemu-arm-static` 确认 |
-| 可选的 RTL 仿真、音频缓冲测试 | [CI](../.github/workflows/ci.yml) 使用 `iverilog`（含 `vvp`）做仿真，音频测试使用 `pkg-config` 和 `libspa-0.2-dev` |
+| 可选的 RTL 仿真、音频缓冲测试 | 完整 PL I/O 和 SEC 回归使用 Icarus Verilog 13 或更新版本（含配套 `vvp`）。音频测试使用 `pkg-config` 和 `libspa-0.2-dev` |
 | FPGA 综合与实现 | 在 Distrobox 容器中准备 Vivado 2025.2，确保容器能从相同路径访问仓库和构建目录 |
 | 内核 | 选 `build_kernel.py --native` 用本机 Arm 交叉工具链，准备 Kbuild 工具（如 `bc bison flex libssl-dev libelf-dev`）。默认模式用 Podman 离线镜像，若需从归档导入还需 `zstd` |
 | 驱动、设备树与打包 | `kmod` 提供 `modinfo`。处理设备树需要 Python 的 `libfdt`，虚拟环境用锁文件中的 `pylibfdt`，系统 Python 可装 `python3-libfdt`。手动检查设备树可装 `device-tree-compiler` |
 | WS63 固件 | `flock`（util-linux）、CMake 和 HiSpark SDK 要求的 RISC-V 工具链。仅运行 `make ws63-check` 时使用 SDK 和虚拟环境中的 `kconfiglib`，无需编译固件 |
 
 `fetch_deps.py` 只准备清单内的输入。Vivado、Podman 构建镜像和 HiSpark 编译器没有单独的下载项。若本地没有指定的内核构建镜像或 `dependencies/toolchains/antsdr-e310-linux-6.18.67-amd64/builder-amd64.tar.zst`，请选 `--native`。
+
+Ubuntu 24.04 自带的 Icarus Verilog 12 无法编译传输和 ECDH 测试台中的 SystemVerilog `break`。完整回归前，确认 `iverilog` 和 `vvp` 来自同一套 13 或更新版本。若已将 13 安装到用户目录，可在当前 Bash 会话中执行以下命令，按安装位置调整路径。
+
+```sh
+export PATH="$HOME/.local/iverilog-13/bin:$PATH"
+iverilog -V
+vvp -V
+```
 
 ## 2. 配置 Python 和 Rust
 
@@ -79,19 +87,18 @@ python3 -B build-support/environment/fetch_deps.py --dry-run --profile arm
 
 ### 选择归档校验方式
 
-`mbedtls`、`arm-gnu-toolchain` 和 `linux` 的 `archive_sha256` 均为 `null`。首次获取这些项时，从官方可信渠道核对与 `--list` 中**归档名、版本及宿主架构**对应的 SHA-256，用可重复的 `--sha256 NAME=HEX` 传入每项的 64 位十六进制摘要。该参数只接受本次选中且缺少摘要的项。
+清单已固定 Mbed TLS 和 zlib 的归档 SHA-256。`--profile host` 无需手动传入摘要。`arm-gnu-toolchain` 和 `linux` 的 `archive_sha256` 为 `null`。首次获取这两项时，从官方可信渠道核对与 `--list` 中**归档名、版本及宿主架构**对应的 SHA-256，用可重复的 `--sha256 NAME=HEX` 传入每项的 64 位十六进制摘要。该参数只接受本次选中且缺少摘要的项。
 
-例如，准备 `arm` 时，运行前将 `MBEDTLS_SHA256`、`ARM_GNU_SHA256` 两个 shell 变量设为对应的官方摘要。
+例如，准备 `arm` 时，运行前将 `ARM_GNU_SHA256` 设为对应的官方摘要。
 
 ```sh
 python3 -B build-support/environment/fetch_deps.py --profile arm \
-  --sha256 "mbedtls=${MBEDTLS_SHA256:?}" \
   --sha256 "arm-gnu-toolchain=${ARM_GNU_SHA256:?}"
 ```
 
-准备 `kernel` 或 `all` 时，改用相应 profile，并在同一命令中追加 `--sha256 "linux=${LINUX_SHA256:?}"`。`--profile host` 只需提供 `mbedtls` 的摘要。若已获取过目标，事后追加摘要不会重新校验原始下载包。
+准备 `kernel` 或 `all` 时，改用相应 profile，并在同一命令中追加 `--sha256 "linux=${LINUX_SHA256:?}"`。若已获取过目标，事后追加摘要不会重新校验原始下载包。
 
-如果接受缺少归档认证的风险，可显式选择下列方式。脚本会报告实际观察到的摘要，仍会执行清单规定的文件或目录检查。Mbed TLS 和 Linux 只核对指定文件，Arm 工具链只检查目标声明、工具可执行性和 sysroot 头文件，不能据此确认整个归档的来源。
+如果接受缺少归档认证的风险，可显式选择下列方式。脚本会报告实际观察到的摘要，仍会执行清单规定的文件或目录检查。未固定摘要时，Linux 只核对指定文件，Arm 工具链只检查目标声明、工具可执行性和 sysroot 头文件，不能据此确认整个归档的来源。
 
 ```sh
 python3 -B build-support/environment/fetch_deps.py --profile arm --accept-unpinned

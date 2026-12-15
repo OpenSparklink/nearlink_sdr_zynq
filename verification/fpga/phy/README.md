@@ -54,7 +54,8 @@ Vivado 可执行文件目录与容器运行时分别通过 `SLE_VIVADO_CONTAINER
 运行全部内置顶层。该目录须包含 `AES128/` 和 `LICENSE`，
 Runner 逐文件校验 [AES8 清单](../../../build-support/fpga/sec/aes8-source.json)。
 可重复传入 `--top` 选择单项，例如 `--top tb_sec_ccm --top tb_sec_ccm_stream`。
-P-256 和完整子系统仿真耗时较长。
+完整回归中的 ECDH 测试台需要 Icarus Verilog 13 或更新版本及配套的 `vvp`。P-256 和完整子系统仿真耗时较长。
+`tb_sec_rx_queue` 在两种缓存配置下分别测试 1、17、115、251 字节，每种长度各 5 例，另外执行 4 种激活场景。
 
 [Python 向量](sec_subsystem/vectors.py) 使用固定合成输入和 cryptography，
 仅用于离线验证。两个状态机顶层 `tb_tx_seal_model` 和 `tb_rx_auth_model`

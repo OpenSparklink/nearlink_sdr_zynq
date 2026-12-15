@@ -1,6 +1,6 @@
 # PL I/O 控制与传输仿真
 
-从工程根目录执行。需要 Python 3、Icarus Verilog 和 vvp。省略 `--out` 时使用临时目录，指定时请使用新目录。
+从工程根目录执行。默认回归需要 Python 3、Icarus Verilog 13 或更新版本及配套的 `vvp`。省略 `--out` 时使用临时目录，指定时请使用新目录。
 
 ```sh
 python3 verification/fpga/pl_io/control/run.py --out build/pl-io-control

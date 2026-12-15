@@ -147,6 +147,26 @@ def main():
         head[next(iter(head))] = b'changed'
         expect('reject_different_head', lambda: verify(sources), True)
 
+    path = Path(__file__).resolve()
+    inputs = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()}
+    stale = {str(path): '0' * 64}
+
+    def check_inputs(before, after, reviewed=inputs):
+        module.verify_proof_inputs(
+            'SECURE-DATA', {'inputs': reviewed}, {'inputs': before, 'inputs_after': after}
+        )
+
+    expect('proof_inputs_match', lambda: check_inputs(inputs, inputs))
+    expect(
+        'reject_missing_snapshots',
+        lambda: module.verify_proof_inputs('SECURE-DATA', {'inputs': inputs}, {}),
+        True,
+    )
+    expect('reject_empty_inputs', lambda: check_inputs({}, {}, {}), True)
+    expect('reject_changed_inputs', lambda: check_inputs(inputs, stale), True)
+    expect('reject_unreviewed_inputs', lambda: check_inputs(stale, stale), True)
+    expect('reject_stale_inputs', lambda: check_inputs(stale, stale, stale), True)
+
     raw = bit_fixture()
     expect('synthetic_e310_bit', lambda: module.bit_header(raw))
     expect('truncated_bit', lambda: module.bit_header(raw[:40]), True)

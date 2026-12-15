@@ -23,6 +23,7 @@ from sim_runner import (
     Runner,
     aes8_sources,
     hashes,
+    require_icarus_break,
     workspace,
     control_file,
     phy_file,
@@ -524,6 +525,8 @@ def main():
             ap.error('provide the ADI HDL library with --hdl-library or SLE_FPGA_HDL_LIBRARY')
         if not args.aes8_source or not (args.aes8_source / 'AES128').is_dir():
             ap.error('provide the AES128 parent with --aes8-source or SLE_AES8_SOURCE')
+    if args.mode != 'timed-fastlock' and not args.long_tx:
+        require_icarus_break(ap)
     with workspace(args.out) as out:
         sim = Runner(out, timeout=1800)
         if args.mode in (None, 'timed-fastlock'):

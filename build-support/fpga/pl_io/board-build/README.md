@@ -21,7 +21,7 @@ OUT=local/build/pl_io-board-build-ft2
 python3 -B "$BUILD/integrate.py" --out "$OUT" --baseline "$BASELINE" \
   --control gateware/rtl/control/rx_control/sle_pl_io_rx_control.v \
   --cdc gateware/rtl/control/constraints.tcl \
-  --secure-aes8-source "$AES8" --ft2-link \
+  --secure-aes8-source "$AES8" --ft2-link --cpu-period-ns 12 \
   --vcxo-clock --vcxo-manifest gateware/clocking/vcxo/manifest.json
 python3 -B "$BUILD/run.py" --out "$OUT" --prepared --dry-run
 ```
@@ -31,7 +31,9 @@ python3 -B "$BUILD/run.py" --out "$OUT" --prepared --dry-run
 [路径解析器](../../rtl_paths.py) 在控制和 PHY 源码树内按文件名递归查找，遇到缺失或重名文件即报错。
 集成后的 `library/sle_pl_io_rx_control/` 和 `library/sle_io_transport/` 仍平铺存放 IP 源文件。
 [板级哈希](../../../../platforms/e310/fpga/ant/e310-baseline-sha256.json)约束顶层和引脚文件。
-默认 FCLK0 周期为 10 ns。`--vcxo-clock` 添加 40 MHz 输入时钟约束，
+本例指定 **FCLK0 83.333 MHz（12 ns）**。省略 `--cpu-period-ns 12` 时脚本默认使用 100 MHz（10 ns）。
+在 `clocks.rpt` 中核对 `clk_fpga_0` 为 12.000 ns。加载位流前须按同包 `fclk0-boot.json` 设置并核对 PS 分频，回退步骤见[整板构建教程](../../../../docs/build-e310-fpga-kernel.md)。
+`--vcxo-clock` 添加 40 MHz 输入时钟约束，
 `--vcxo-manifest` 校验并安装 [VCXO 源码和 CDC 约束](../../../../gateware/clocking/vcxo/manifest.json)。
 
 生产设计移除原厂 IQ DMA、打包和外部 TDD 路径，控制窗口为 `0x43c10000`，

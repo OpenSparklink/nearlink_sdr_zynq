@@ -23,6 +23,23 @@ PHY = ROOT / "software/controller/phy"
 ROMS = tuple(phy_file(f"gfsk_{table}.mem") for table in ("dphase", "sine", "envelope"))
 
 
+def require_icarus_break(parser):
+    """The transport and ECDH benches use SystemVerilog break."""
+    for tool in ("iverilog", "vvp"):
+        path = shutil.which(tool)
+        if not path:
+            parser.error(f"missing {tool}; put Icarus Verilog 13 or newer on PATH")
+        result = subprocess.run(
+            [path, "-V"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+        version = re.search(r"Icarus Verilog (?:runtime )?version (\d+)", result.stdout)
+        if result.returncode or not version or int(version[1]) < 13:
+            parser.error(
+                f"{path}: SystemVerilog break requires Icarus Verilog 13 or newer; "
+                "use matching iverilog and vvp on PATH"
+            )
+
+
 def rtl_sources(folders):
     """Reject ambiguous -y lookups before the simulator can pick the first match."""
     seen = {}

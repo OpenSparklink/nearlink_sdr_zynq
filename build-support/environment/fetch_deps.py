@@ -5,7 +5,7 @@
 Examples:
   python3 build-support/environment/fetch_deps.py --list
   python3 build-support/environment/fetch_deps.py --check --profile all
-  python3 build-support/environment/fetch_deps.py --profile host --sha256 mbedtls=HEX
+  python3 build-support/environment/fetch_deps.py --profile host
   python3 build-support/environment/fetch_deps.py --only adi-hdl --archive-cache /mnt/cache
 
 For archives without a recorded SHA-256, supply a trusted upstream digest or

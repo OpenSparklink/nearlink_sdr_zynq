@@ -17,7 +17,7 @@
 
 ```bash
 source .venv/bin/activate
-RUN=e310-ft2-01
+RUN=e310-ft2-12ns-01
 PL=build-support/fpga/pl_io
 BOARD=$PL/board-build
 DRIVER=$PL/board-driver
@@ -66,7 +66,11 @@ python3 -B "$BOARD/run.py" --out "$BD" --prepared
 
 确认 `$BASELINE` 含 `projects/ant` 和 `library`，`$SLE_AES8_SOURCE` 指向含 `LICENSE` 的解包根目录。集成脚本核对[基线文件](../build-support/fpga/pl_io/reset/baseline-sha256.json)和 [AES8 清单](../build-support/fpga/sec/aes8-source.json)，在新建的 `local/build/pl_io-board-build-*` 副本内修改设计。
 
-本例采用默认 10 ns 的 FCLK0。`--vcxo-clock` 为 40 MHz 输入添加时钟约束，`--vcxo-manifest` 校验并安装 VCXO 逻辑与跨时钟域（CDC）约束。按需在集成命令中追加以下参数。
+**本教程的 E310 FT2 配置使用 FCLK0 83.333 MHz（周期 12 ns）。** 集成时务必传入 `--cpu-period-ns 12`。省略该参数会采用脚本默认值 10 ns（100 MHz）。切换频率时请使用新的 `RUN`，重新集成并构建位流。
+
+集成脚本同时修改构建副本中的 PS7 时钟配置和 `clk_fpga_0` 的 XDC 约束。IO PLL 为 1000 MHz，两级分频为 4 和 3。跨域保持总线和格雷码路径仍使用独立的 10 ns 数据路径时限。
+
+`--vcxo-clock` 为 40 MHz 输入添加时钟约束，`--vcxo-manifest` 校验并安装 VCXO 逻辑与跨时钟域（CDC）约束。按需在集成命令中追加以下参数。
 
 - `--timed-fastlock` 要求 `--ft2-link`，让 PL 通过 AD9361 控制引脚定时切换两组预载配置。阶段 4 会据此生成配套设备树。
 - `--self-mask-tail-pairs N` 仅填写本板实测的回复自遮蔽尾长，范围为 0 至 4000 对采样。省略时写入 `0xffffffff` 表示未知，终端可能在首次广播前返回 `EOPNOTSUPP`。不要用 0 代替未知值。
@@ -75,13 +79,13 @@ python3 -B "$BOARD/run.py" --out "$BD" --prepared
 python3 -B "$BOARD/integrate.py" --out "$FPGA" --baseline "$BASELINE" \
   --control gateware/rtl/control/rx_control/sle_pl_io_rx_control.v \
   --cdc gateware/rtl/control/constraints.tcl \
-  --secure-aes8-source "$SLE_AES8_SOURCE" --ft2-link \
+  --secure-aes8-source "$SLE_AES8_SOURCE" --ft2-link --cpu-period-ns 12 \
   --vcxo-clock --vcxo-manifest gateware/clocking/vcxo/manifest.json
 INTEGRATION=$FPGA/candidate-integration.json
 python3 -B "$BOARD/run.py" --out "$FPGA" --prepared --dry-run
 ```
 
-核对 `$INTEGRATION` 中的 `io_v1.build_id` 和集成选项。`--dry-run` 只校验板型、构建标识、已准备的输入和绑定的脚本，不写文件，也不启动 Vivado。通过后在同一目录执行一次正式构建。
+核对 `$INTEGRATION` 中的 `io_v1.build_id` 和集成选项。确认 `cpu_clock.period_ns` 为 `12`、`divisors` 为 `[4, 3]`、`requires_preload_clock_setup` 为 `true`。`--dry-run` 只校验板型、构建标识、已准备的输入和绑定的脚本，不写文件，也不启动 Vivado。通过后在同一目录执行一次正式构建。
 
 ```bash
 python3 -B "$BOARD/run.py" --out "$FPGA" --prepared --summary
@@ -98,6 +102,7 @@ python3 -B "$BOARD/audit_release.py" --inventory "local/build/$RUN-inventory.jso
 
 | 报告 | 检查内容 |
 | --- | --- |
+| `clocks.rpt` | `clk_fpga_0` 的周期为 `12.000` ns（83.333 MHz），源为 PS7 的 `FCLKCLK[0]`。 |
 | `route-status.rpt`、`timing-route.rpt`、`timing-gate.tsv` | 全部可布线网络完成布线且无错误。建立、保持、脉宽均有有效端点，失败数为 0，WNS、WHS、WPWS 非负。交叉核对建立和保持裕量。 |
 | `check-timing.rpt`、`cdc-route.rpt`、`exceptions.rpt` | 排查无时钟和未约束的内部端点，核查外部 I/O 延迟。逐条复核关键跨域路径、同步器和例外约束，尤其是停机协调逻辑。 |
 | `bus-skew.rpt`、`drc-route.rpt`、`methodology-route.rpt` | 可比较总线的偏斜裕量非负，核实 `NA` 是否只涉及单端点。排除 DRC 错误和严重警告，复核方法学告警。 |
@@ -252,7 +257,7 @@ sha256sum "$MOD/sle_pl_io_rx.ko" "$TIMEOUT" "$CONFIG" \
 | `SECURE-NATIVE` | `commands` 非空，每条命令的 `exit` 等于 `expected`，后者默认 0。 |
 | `LMAC-BIDIR`、`LMAC-mirror` | 双向验证包含 5 个用例且启用安全数据路径，镜像验证包含 13 个用例。 |
 
-`SECURE-DATA`、`SECURE-ACTIVATE` 和 `LMAC-BIDIR` 还会比较结果中的 `inputs` 与 `inputs_after`。若证据不足，请保留预检结果，补齐实际验证后再继续。不要用示例值或自填通过标记代替验证结果。
+全部 11 项验证都须在执行前对实际输入文件计算 SHA-256，写入结果 JSON 的 `inputs`，执行结束后重新计算并写入 `inputs_after`。两份非空路径到摘要的映射必须与审查记录中该项的 `inputs` 完全相同，打包时还会重新读取这些文件核对摘要。缺少执行前快照时请重新运行验证，不能用事后计算的摘要补填。若证据不足，请保留预检结果，补齐实际验证后再继续。不要用示例值或自填通过标记代替验证结果。
 
 ### 生成并核验启动包
 
@@ -279,7 +284,9 @@ python3 -B verification/platform/e310/pl_io/board-candidate/run_checks.py --pack
 | 启动与驱动 | `sle-io.itb`、`sle_pl_io_rx.ko`。模块单独交付，未写入 ramdisk。 |
 | 板端工具 | `sle_io_probe`、`sle_pl_io_tnode`、`sle_pl_io_gnode`、`pl_io_configure_profile`、`pl_io_configure_tx`、`timeout` |
 | 配置与检查 | `configure.sh`、`finite-check.sh`、`SHA256SUMS` |
-| 构建记录 | `build_id`、`admission.json`、`module-build.json`、`kernel-build.json`。仅选择 12 ns FCLK0 的构建另有 `fclk0-boot.json`，需在加载位流前配置匹配时钟并安排回退。 |
+| 构建记录 | `build_id`、`admission.json`、`module-build.json`、`kernel-build.json`。本例的 12 ns 构建还必须有 `fclk0-boot.json`。 |
+
+**上板前检查 FCLK0。** 本例要求在加载位流前按同包 `fclk0-boot.json` 的 `preload` 配置并读回确认 83.333 MHz。该步骤假定原始基线为 100 MHz（分频 5 和 2）。若基线不匹配或读回失败，停止加载。回退时先按 `restore` 恢复并核实原分频，再加载原镜像。构建和离线打包不会自动修改板上时钟。
 
 ### 在自己的 E310 上试启动
 
@@ -293,13 +300,14 @@ python3 -B verification/platform/e310/pl_io/board-candidate/run_checks.py --pack
 
 ## 可选　离线验证 RTL、驱动与打包逻辑
 
-完成开头的变量设置后即可单独运行以下检查，无需 Vivado 或板卡。RTL 仿真使用 Icarus Verilog 和 `vvp`。SEC 还需要 Python 的 cryptography 和正确的 `SLE_AES8_SOURCE`。驱动完整检查需要宿主 C 编译器与 Rust 软件栈依赖。
+完成开头的变量设置后即可单独运行以下检查，无需 Vivado 或板卡。完整 RTL 仿真需要 [Icarus Verilog 13 或更高版本](prerequisites.md)及配套的 `vvp`。SEC 还需要 Python 的 cryptography 和正确的 `SLE_AES8_SOURCE`。驱动完整检查需要宿主 C 编译器与 Rust 软件栈依赖。
 
 ```bash
 python3 -B verification/fpga/pl_io/control/run.py
 python3 -B verification/fpga/pl_io/vcxo/run.py --out "local/build/$RUN-vcxo" \
   --s00-axi "$BASELINE/library/axi_vcxo_ctrl/src/axi_vcxo_ctrl_v1_0_S00_AXI.v"
-python3 -B verification/fpga/phy/sec_subsystem/run.py --aes8-source "$SLE_AES8_SOURCE"
+python3 -B verification/fpga/phy/sec_subsystem/run.py --aes8-source "$SLE_AES8_SOURCE" \
+  --out "local/build/$RUN-sec"
 python3 -B verification/platform/e310/pl_io/board-driver/run_checks.py --out "local/build/$RUN-driver-check"
 python3 -B verification/platform/e310/pl_io/board-candidate/run_checks.py
 ```

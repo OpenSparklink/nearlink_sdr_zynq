@@ -9,7 +9,17 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import ROOT, RTL, CONTROL, Runner, aes8_sources, workspace, control_file, phy_file
+from sim_runner import (
+    ROOT,
+    RTL,
+    CONTROL,
+    Runner,
+    aes8_sources,
+    workspace,
+    control_file,
+    phy_file,
+    require_icarus_break,
+)
 
 # Multiple tops share the queue and seal fixtures. Select each top explicitly.
 BENCH = {
@@ -113,7 +123,8 @@ def check(sim, top, args):
             for name in ("slot_owner", "observation", "payload_store", "frame_queue")
         )
 
-    for n in ((1, 17, 251) if top == "tb_sec_ccm" else (17,)):
+    lengths = {"tb_sec_ccm": (1, 17, 251), "tb_sec_rx_queue": (1, 17, 115, 251)}
+    for n in lengths.get(top, (17,)):
         vector = vectors.write_ccm(sim.out, n, 1, 1)
         opts = (f"+vector={vector}", f"+length={n}")
         if top == "tb_sec_ccm":
@@ -142,22 +153,24 @@ def check(sim, top, args):
                     params={"RESIDENT_CACHE": 1, "FAST_AES": 1} if resident else None,
                     marker="PASS sec_rx_queue",
                 )
-            rx = vectors.write_ccm(sim.out, 3, 1, 1, activation=True)
-            tx = vectors.write_ccm(sim.out, 3, 0, 0)
-            for variant in (
-                "ACTIVATE",
-                "ACTIVATE_ALTERED",
-                "ACTIVATE_EXPIRED",
-                "ACTIVATE_BAD_COUNTER",
-            ):
-                run(
-                    sources,
-                    "+length=3",
-                    f"+vector={rx}",
-                    f"+tx_vector={tx}",
-                    "+" + variant,
-                    marker="PASS secure_activation",
-                )
+
+    if top == "tb_sec_rx_queue":
+        rx = vectors.write_ccm(sim.out, 3, 1, 1, activation=True)
+        tx = vectors.write_ccm(sim.out, 3, 0, 0)
+        for variant in (
+            "ACTIVATE",
+            "ACTIVATE_ALTERED",
+            "ACTIVATE_EXPIRED",
+            "ACTIVATE_BAD_COUNTER",
+        ):
+            run(
+                sources,
+                "+length=3",
+                f"+vector={rx}",
+                f"+tx_vector={tx}",
+                "+" + variant,
+                marker="PASS secure_activation",
+            )
 
 
 def main():
@@ -176,6 +189,8 @@ def main():
     selected = args.top or [*MODELS, *BENCH]
     if args.vectors and (len(selected) != 1 or selected[0] not in MODELS):
         parser.error("--vectors requires one model top")
+    if "tb_sec_ecdh" in selected:
+        require_icarus_break(parser)
     with workspace(args.out) as out:
         sim = Runner(out, timeout=1800)
         for top in selected:
