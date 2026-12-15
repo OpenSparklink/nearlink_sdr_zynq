@@ -17,12 +17,21 @@ sys.path.insert(0, str(HERE.parents[1]))
 import frame_helpers
 from sim_runner import RX_HEADERS, Runner, workspace, hashes
 
+QUEUE = (
+    "sle_phy_rx_slot_owner.v",
+    "sle_phy_rx_observation.v",
+    "sle_phy_rx_payload_store.v",
+    "sle_phy_rx_frame_queue.v",
+)
 PHY = (
     "sle_phy_lag1.v",
     "sle_phy_fm_discriminator.v",
+    "sle_phy_ft1_rx_config.v",
+    "sle_phy_rx_publish_arbiter.v",
+    "sle_phy_rx_group_aggregate.v",
     "sle_phy_frame_rx.v",
     "sle_phy_rx_frame_chain.v",
-    "sle_phy_rx_frame_queue.v",
+    *QUEUE,
 )
 
 
@@ -96,7 +105,7 @@ def main():
 
 def check(args, out):
     sim = Runner(out, timeout=240)
-    queue = ROOT / "gateware/rtl/phy/sle_phy_rx_frame_queue.v"
+    queue = [ROOT / "gateware/rtl/phy" / name for name in QUEUE]
     unit = HERE / "tb_rx_queue.sv"
     integration = HERE / "tb_rx_queue_control.sv"
     sources = [
@@ -120,9 +129,9 @@ def check(args, out):
     lmac += [ROOT / "gateware/rtl/control/sle_io_rx_owner.v"]
     inputs += [*lmac, HERE / "tb_context_owner_bram.sv"]
     if args.service_only:
-        inputs = [queue, unit, Path(__file__), *lmac]
+        inputs = [*queue, unit, Path(__file__), *lmac]
     if args.lmac_only:
-        inputs = [queue, unit, HERE / "tb_context_owner_bram.sv", Path(__file__), *lmac]
+        inputs = [*queue, unit, HERE / "tb_context_owner_bram.sv", Path(__file__), *lmac]
 
     before = hashes(inputs)
     (out / "inputs.json").write_text(json.dumps(before, indent=2) + "\n")
@@ -140,7 +149,7 @@ def check(args, out):
             result["modes"] = {}
             for binding in (1, 2):
                 image = sim.compile(
-                    unit.stem, [queue, unit, *lmac], parameters={"LMAC_TEST": binding}
+                    unit.stem, [*queue, unit, *lmac], parameters={"LMAC_TEST": binding}
                 )
                 output = sim.simulate(image)
                 marker = re.search(r"PASS_RX_LMAC checks=(\d+) cycles=(\d+)", output)
@@ -162,7 +171,7 @@ def check(args, out):
                 print(json.dumps(result), flush=True)
                 return
         if args.service_only:
-            image = sim.compile(unit.stem, [queue, unit, *lmac], parameters={"SERVICE_TEST": 1})
+            image = sim.compile(unit.stem, [*queue, unit, *lmac], parameters={"SERVICE_TEST": 1})
             measured = sim.simulate(image)
             rows = re.findall(
                 r"^QUEUE_SERVICE length=(\d+) offer_to_consume=(\d+)$", measured, re.M
@@ -188,7 +197,7 @@ def check(args, out):
         vectors(out)
         for bench, label, success, rtl in (
             (integration, "unbound", "PASS_GFSK_POLL", sources),
-            (unit, "reservations", "PASS_RX_RESERVATIONS", [queue]),
+            (unit, "reservations", "PASS_RX_RESERVATIONS", queue),
             (integration, "retain-control", "PASS_RX_RETAIN_CONTROL", sources),
         ):
             params = {"UNBOUND_RX": 1} if label == "unbound" else {}

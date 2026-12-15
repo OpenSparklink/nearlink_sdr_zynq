@@ -476,14 +476,14 @@ module tb_rx_queue #(
       failure_valid = 0;
       check(
           observation0 == {1'b0,3'd5,8'd12,8'h42,20'h818,24'd900,64'd80} &&
-                  dut.length_mem[0] == 0,
+                  dut.observation.length_mem[0] == 0,
           "disqualified fact uses shared metadata and zero length");
       retire_all();
       freeze_cases();
       window_cases();
       // Saturation injection tests arithmetic only, no fabricated packet result.
       @(negedge clk);
-      dut.capacity_drops = 16'hffff;
+      dut.observation.capacity_drops = 16'hffff;
       expect_drop = 1;
       offer(8, 1);
       seal();
@@ -491,7 +491,7 @@ module tb_rx_queue #(
       // Both rejected groups at the saturation boundary still count
       // on the same edge, with no wrap and no deferred increment.
       @(negedge clk);
-      dut.capacity_drops = 16'hfffe;
+      dut.observation.capacity_drops = 16'hfffe;
       offer(8, 1);
       repeat (2) @(negedge clk);
       failure_valid = 1;
@@ -528,7 +528,7 @@ module tb_rx_queue #(
           check(
               observation_valid == 1 && held == 0 && credit_mask == 0 &&
                           written == 0 && observation0[127:108] == STOPPED_FACT &&
-                          dut.length_mem[0] == 0 && capacity_drops == before_drops,
+                          dut.observation.length_mem[0] == 0 && capacity_drops == before_drops,
               "FREEZE wins on the admission edge: reservation FAILED/STOPPED, no bytes");
           check(dut.groups_drained, "cut candidate drains");
         end else begin

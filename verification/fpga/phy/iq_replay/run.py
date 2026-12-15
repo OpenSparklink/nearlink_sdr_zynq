@@ -22,6 +22,9 @@ RX = [
     for name in (
         "sle_phy_lag1.v",
         "sle_phy_fm_discriminator.v",
+        "sle_phy_ft1_rx_config.v",
+        "sle_phy_rx_publish_arbiter.v",
+        "sle_phy_rx_group_aggregate.v",
         "sle_phy_frame_rx.v",
         "sle_phy_rx_frame_chain.v",
     )

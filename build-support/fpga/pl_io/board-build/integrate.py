@@ -20,13 +20,26 @@ from prepare import PRODUCTION_GUARD, omit_bd_commands, replace_once
 RX_RTL = (
     'sle_phy_lag1.v',
     'sle_phy_fm_discriminator.v',
+    'sle_phy_ft1_rx_config.v',
+    'sle_phy_rx_publish_arbiter.v',
+    'sle_phy_rx_group_aggregate.v',
     'sle_phy_frame_rx.v',
     'sle_phy_rx_frame_chain.v',
+    'sle_phy_rx_slot_owner.v',
+    'sle_phy_rx_observation.v',
+    'sle_phy_rx_payload_store.v',
     'sle_phy_rx_frame_queue.v',
 )
 FT2_LINK_RX_RTL = (
     'sle_phy_ft2_sync.v',
     'sle_phy_ft2_front.v',
+    'sle_phy_ft2_capture_score.v',
+    'sle_phy_ft2_candidate_rank.v',
+    'sle_phy_ft2_confirm_core.v',
+    'sle_phy_ft2_timing_loop.v',
+    'sle_phy_ft2_llr_pack.v',
+    'sle_phy_ft2_rate_norm.v',
+    'sle_phy_ft2_llr_fifo.v',
     'sle_phy_ft2_symbol_rx.v',
     'sle_phy_ft2_raw_rx.v',
     'sle_phy_ft2_capture.v',
@@ -155,7 +168,15 @@ def stage_io_transport(out, ft2_link, aes8_sources):
     ):
         shutil.copy2(ROOT / 'gateware/rtl/control' / f'sle_io_{name}.v', dest)
     control = ROOT / 'gateware/rtl/control'
-    for name in ('sle_io_sec_tx.v', 'sle_io_security.v', 'sle_sec_subsystem.v'):
+    for name in (
+        'sle_io_sec_tx.v',
+        'sle_io_security.v',
+        'sle_sec_regs.v',
+        'sle_sec_dispatch.v',
+        'sle_sec_aes_arbiter.v',
+        'sle_sec_staging.v',
+        'sle_sec_subsystem.v',
+    ):
         shutil.copy2(control / name, dest)
     for name in ('aes8', 'cmac', 'kdf', 'key_vault', 'p256_field', 'ecdh_p256', 'drbg', 'trng'):
         shutil.copy2(ROOT / 'gateware/rtl/phy' / f'sle_sec_{name}.v', dest)

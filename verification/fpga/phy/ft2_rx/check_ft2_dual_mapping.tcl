@@ -55,8 +55,8 @@ foreach cell $dsp {
 # confirmation microsequence and the selected packet-body demodulator.
 foreach {operation pattern expected} {
     raw_acquisition      {^raw/}                                          4
-    filtered_acquisition {^acquire/(ii|qq|iq|qi|dr|di)(_reg)?(__[0-9]+)?$} 4
-    confirmation         {^acquire/confirmation_mult\[[0-3]\]\.multiplier/}   4
+    filtered_acquisition {^acquire/scoring/(ii|qq|iq|qi|dr|di)(_reg)?(__[0-9]+)?$} 4
+    confirmation         {^acquire/confirm/confirmation_mult\[[0-3]\]\.multiplier/}   4
     packet_body          {^carrier/}                                      4
 } {
     set count [llength [lsearch -all -regexp $multipliers $pattern]]
@@ -74,13 +74,13 @@ if {[llength $dsp] - [llength $filter_dsp] != 16} {
 foreach {label scope leaf_pattern} {
     filter                 acquire/filter {.*}
     differential_reference .              {^diff_ref\[[0-9]+\]\.ref_[ri]_reg\[[0-9]+\]$}
-    vote_groups            acquire        {^group\[[0-9]+\]\.sum}
-    vote_reduction         acquire        {^score(_reg|\[)}
-    block_iq               acquire        {^block_iq_reg(_0_31_[0-9]+_[0-9]+(__[0-9]+)?)?$}
+    vote_groups            acquire/scoring {^group\[[0-9]+\]\.sum}
+    vote_reduction         acquire/scoring {^score(_reg|\[)}
+    block_iq               acquire/confirm {^block_iq_reg(_0_31_[0-9]+_[0-9]+(__[0-9]+)?)?$}
     raw_i_history          raw            {^im_history.*_srl}
     raw_r_history          raw            {^re_history.*_srl}
-    weak_i_history         acquire        {^rail_i.*_srl}
-    weak_r_history         acquire        {^rail_r.*_srl}
+    weak_i_history         acquire/scoring {^rail_i.*_srl}
+    weak_r_history         acquire/scoring {^rail_r.*_srl}
 } {
     set parent [expr {$scope eq "." ? $front : "$front/$scope"}]
     set cells [get_cells -quiet -hier -filter "IS_PRIMITIVE && PARENT == $parent"]

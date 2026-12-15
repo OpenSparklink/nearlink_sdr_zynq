@@ -81,7 +81,7 @@ module sle_phy_rx_frame_queue #(
     output wire [63:0] frame_segment,
     output wire [1:0] frame_phase,
     input wire [10:0] rd_addr,
-    output reg [7:0] rd_data,
+    output wire [7:0] rd_data,
     // Request is a pulse when slot_ready is high;
     // hold arguments through slot_done. One shared operation/copy at a time.
     // 0 COPY acquire, 1 ACK_ALL, 2 RELEASE, 3 PRODUCER_DRAINED, 4 TRY_RECLAIM.
@@ -97,16 +97,16 @@ module sle_phy_rx_frame_queue #(
     // COPY pins the read bank until the copier pulses copy_done AFTER its last
     // snapshot write. RELEASE forbids new COPY but never revokes a pinned one.
     input wire copy_done,
-    output reg [1:0] held,
-    output reg [1:0] exhausted,  // permanently unavailable after generation exhaustion
-    output reg [1:0] release_requested,
-    output reg [1:0] all_results_acked,
-    output reg [1:0] copy_in_progress,
-    output reg [1:0] producer_drained,
-    output reg [31:0] generation0,
-    output reg [31:0] generation1,
-    output reg published,
-    output reg published_slot,
+    output wire [1:0] held,
+    output wire [1:0] exhausted,  // permanently unavailable after generation exhaustion
+    output wire [1:0] release_requested,
+    output wire [1:0] all_results_acked,
+    output wire [1:0] copy_in_progress,
+    output wire [1:0] producer_drained,
+    output wire [31:0] generation0,
+    output wire [31:0] generation1,
+    output wire published,
+    output wire published_slot,
     output wire oldest_slot,
     // Phase-4 source-domain interface, ALL on clk. Requires RETAIN_SLOTS.
     // Reserve only with producer/window closed. The coordinator issues a fresh
@@ -120,11 +120,11 @@ module sle_phy_rx_frame_queue #(
     input wire reserve_request,
     input wire [3:0] reserve_token,
     input wire [1:0] reserve_mask,
-    output reg reserve_ready,
-    output reg reserve_done,
-    output reg [3:0] credit_token,
-    output reg [1:0] credit_mask,
-    output reg [1:0] reservation_ok,
+    output wire reserve_ready,
+    output wire reserve_done,
+    output wire [3:0] credit_token,
+    output wire [1:0] credit_mask,
+    output wire [1:0] reservation_ok,
     // Release an unused obligation or ACKed observation only after its source
     // group is drained. Does NOT release FRAME bytes (existing slot ops do).
     input wire [1:0] observation_retire,
@@ -147,7 +147,7 @@ module sle_phy_rx_frame_queue #(
     input wire [63:0] failure_anchor,
     input wire [23:0] failure_terminal_low,
     input wire [19:0] failure_info,
-    output reg [15:0] capacity_drops,
+    output wire [15:0] capacity_drops,
     // Held facts until observation_retire; full identity is coordinator-owned.
     // Combinational views of the existing metadata, NOT duplicate registers:
     // [127] FRAME present; [126:124] status; [123:116] reason;
@@ -157,7 +157,7 @@ module sle_phy_rx_frame_queue #(
     // register (last_low < sample[23:0]), then register the high-word + carry.
     // The frame span (< 66000 samples) must be < 2^24. No wide sum/compare
     // belongs in admission/reply enables; absolute-domain conversion is later.
-    output reg [1:0] observation_valid,
+    output wire [1:0] observation_valid,
     output wire [10:0] observation_length0,
     observation_length1,
     output wire [127:0] observation0,
@@ -245,22 +245,10 @@ module sle_phy_rx_frame_queue #(
 );
   if (!(RX_LMAC && SECURITY)) assign ccm_aes_request = 0;
   localparam [1:0] IDLE = 0, WAIT_BYTE = 1, COPY_BYTE = 2, SEAL = 3;
-  reg [1:0] state, count;
-  reg head, tail;
+  reg [1:0] state;
+  reg tail, retained_consume;
   reg [10:0] copy_addr, copy_length;
-  reg connect_mem[0:1], crc32_mem[0:1];
-  reg [10:0] length_mem[0:1];
-  reg [19:0] info_mem  [0:1];
-  reg [63:0] sample_mem[0:1], segment_mem[0:1];
-  reg [1:0] phase_mem[0:1];
   wire retained_path = RX_RESERVATIONS && RETAIN_SLOTS;
-  reg [118:0] metadata_data;
-  reg [67:0] frame_metadata_data;
-  reg [1:0] metadata_pending;
-  reg frame_metadata_pending;
-  wire [118:0] metadata_view[0:1];
-  wire [10:0] metadata_length[0:1];
-  (* ram_style = "block" *) reg [7:0] payload_ram[0:4095];
   // Opt-in local business reset. rst remains the common reset for the
   // host-slot and crypto/AES mailboxes; cancel/freeze never reset them.
   wire queue_rst;
@@ -306,50 +294,15 @@ module sle_phy_rx_frame_queue #(
             sec_tx_read_valid, sec_tx_read_data} = 0;
     end
   endgenerate
-  reg scrub_active, scrub_all, security_cleared;
-  reg [11:0] scrub_address, scrub_end;
-  reg [1:0] scrub_pending;
-  wire scrub_busy = scrub_active || |scrub_pending;
-  // The external cursor keeps the TX bank stride. Its first 256 bytes per
-  // bank own the history port, including during a full-session erase.
-  localparam TX_BYTE_BITS = LONG_TX ? 11 : 8;
-  wire history_erase = RESIDENT_CACHE && erase_write && erase_address[TX_BYTE_BITS-1:0] < 256;
-  wire history_scrub = scrub_active && scrub_all && !history_erase;
-  wire [11:0] history_address = history_erase ?
-      {erase_address[TX_BYTE_BITS+3:TX_BYTE_BITS], erase_address[7:0]} : scrub_address;
-
-  reg copy_slot, retained_consume;
-  wire read_slot = RETAIN_SLOTS ? copy_slot : head;
+  wire scrub_busy, security_cleared, history_write_zero;
+  wire [11:0] history_address;
+  wire [ 1:0] count;
+  wire head, read_slot, slot_available, free_slot;
+  wire reclaim, reclaim_slot, reclaim_nonempty, pop;
   assign oldest_slot = head;
-  wire [67:0] frame_metadata_view = retained_path && metadata_pending[read_slot] &&
-      frame_metadata_pending ? frame_metadata_data :
-      {connect_mem[read_slot], crc32_mem[read_slot], segment_mem[read_slot], phase_mem[read_slot]};
-  wire [162:0] queue_read_metadata = {
-    frame_metadata_view[67:66],
-    metadata_view[read_slot][118:24],
-    frame_metadata_view[65:0]
-  };
-  wire slot_request_local, slot_index_local, copy_done_local;
-  wire [ 2:0] slot_op_local;
-  wire [31:0] slot_generation_local;
-  reg slot_ready_local, slot_done_local;
-  reg [1:0] slot_code_local;
-  generate
-    if (1) begin : local_slot_port
-      assign {slot_request_local, slot_op_local, slot_index_local, slot_generation_local,
-                copy_done_local} = {
-        slot_request, slot_op, slot_index, slot_generation, copy_done
-      };
-      assign {slot_ready, slot_done, slot_code} = {
-        slot_ready_local, slot_done_local, slot_code_local
-      };
-      assign {frame_connect, frame_crc32, frame_length, frame_info,
-                frame_sample, frame_segment, frame_phase} = queue_read_metadata;
-      assign frame_valid = RETAIN_SLOTS ? (|held) : live && count != 0;
-      assign host_drained = !(|copy_in_progress) && slot_ready_local && !slot_request;
-      assign host_transport_idle = slot_ready_local && !slot_request;
-    end
-  endgenerate
+  wire [162:0] queue_read_metadata;
+  assign {frame_connect, frame_crc32, frame_length, frame_info,
+          frame_sample, frame_segment, frame_phase} = queue_read_metadata;
   assign s_rd_addr = copy_addr;
   assign s_consume = RETAIN_SLOTS ? retained_consume : live && state == SEAL && s_valid;
   wire lmac_accept, lmac_commit, lmac_new, lmac_result_valid, lmac_crc_ready;
@@ -359,52 +312,12 @@ module sle_phy_rx_frame_queue #(
   wire lmac_terminal = lmac_owned && state == SEAL && (lmac_commit || lmac_failed);
   wire push = RETAIN_SLOTS ? live && s_valid && state == SEAL &&
         (!lmac_owned || (lmac_commit && lmac_new)) : s_consume;
-  wire reclaim;
-  wire reclaim_slot;
-  wire pop = RETAIN_SLOTS ? reclaim : frame_valid && frame_ready;
   wire copy_paused = RETAINED_DIAGNOSTICS && diagnostic_hold;
   assign diagnostic_state = RETAINED_DIAGNOSTICS ? {17'd0, held, copy_addr, state} : 32'd0;
   wire copy_step = !copy_paused && (!secure_mode || !lmac_owned || owner_plain_duplicate || crypto_wire_ready);
   wire copy_write = live && state == COPY_BYTE && s_valid && copy_step;
   wire plain_write = secure_mode && crypto_plain_valid && lmac_owned && s_info[3] == lmac_expected_nesn;
 
-  reg [23:0] last_low_mem[0:1];
-  integer metadata_bank;
-  reg [1:0] observation_frame, observation_crc_failed, observation_stopped;
-  reg [1:0] observation_duplicate, observation_lmac_failed, observation_mode_denied;
-  reg [1:0] observation_expired, observation_header_only, observation_mic_failed;
-  genvar fact;
-  wire [127:0] observations[0:1];
-  generate
-    for (fact = 0; fact < 2; fact = fact + 1) begin : observation_view
-      // Forward the accepted metadata while the registered write is pending.
-      // Failure facts can be visible to the observer on the acceptance edge.
-      assign metadata_view[fact] = retained_path && metadata_pending[fact] ? metadata_data :
-          {length_mem[fact], info_mem[fact], sample_mem[fact], last_low_mem[fact]};
-      assign metadata_length[fact] = metadata_view[fact][118:108];
-      assign observations[fact] = {
-        observation_frame[fact],
-        (observation_frame[fact] || observation_duplicate[fact] ||
-                 observation_header_only[fact]) ? 3'd0 : 3'd5,
-        (observation_frame[fact] || observation_header_only[fact]) ? 8'd0 : observation_stopped[fact] ? 8'd21 :
-                    observation_expired[fact] ? 8'd9 : observation_mode_denied[fact] ? 8'd26 :
-                    observation_mic_failed[fact] ? 8'd13 :
-                    (observation_duplicate[fact] || observation_lmac_failed[fact]) ? 8'd14 :
-                    (observation_crc_failed[fact] ? 8'd11 : 8'd12),
-        (observation_frame[fact] || observation_duplicate[fact] || observation_header_only[fact] ||
-                 observation_lmac_failed[fact] || observation_mode_denied[fact] || observation_mic_failed[fact]) ?
-                    (metadata_length[fact] == 0 ? 8'h02 : 8'h22) :
-                    (observation_crc_failed[fact] && !observation_stopped[fact] ? 8'h32 : 8'h42),
-        metadata_view[fact][107:88],
-        metadata_view[fact][23:0],
-        metadata_view[fact][87:24]
-      };
-    end
-  endgenerate
-  assign observation_length0 = retained_path ? metadata_length[0] : 11'd0;
-  assign observation_length1 = retained_path ? metadata_length[1] : 11'd0;
-  assign observation0 = retained_path ? observations[0] : 128'd0;
-  assign observation1 = retained_path ? observations[1] : 128'd0;
   reg [1:0] class_stage;
   reg [1:0] lower_gt, upper_lt;
   reg lower_hi_eq, upper_hi_eq, window_wrap;
@@ -454,7 +367,7 @@ module sle_phy_rx_frame_queue #(
   // A coincident other group must never redirect its failure to bank 1.
   wire failure_credited = reservation_ok[0] && credit_mask[0];
   wire accept_failure = retained_path && failure_valid && failure_credited;
-  wire ingest_slot = retained_path ? (accept_failure ? 1'b0 : observation_self) : held[0] || exhausted[0];
+  wire ingest_slot = retained_path ? (accept_failure ? 1'b0 : observation_self) : free_slot;
   wire cut_frame = retained_path && freeze && !(freeze_keep_window && !observation_self);
   wire cut_failure = retained_path && freeze && !freeze_keep_window;
   wire stop_frame = frame_attempt && cut_frame && credited && !held[observation_self] && !failure_valid;
@@ -475,116 +388,152 @@ module sle_phy_rx_frame_queue #(
          (lmac_target && (!lmac_supported || !lmac_accept)));
   wire drop_frame = discard_frame && !stop_frame && !mode_denied;
   wire discard_failure = retained_path && failure_valid && !failure_credited;
-  wire accept_frame = frame_attempt && (retained_path ? !discard_frame : ((held | exhausted) != 2'b11));
-  // Acceptance and owner state still advance on the original edge. Only
-  // the metadata bank write follows a clock later, from local registers.
-  always @(posedge clk) begin
-    metadata_pending <= !queue_rst && retained_path &&
-        (accept_frame || accept_failure || stop_frame || mode_denied) ? (2'b01 << ingest_slot) : 0;
-    // Observer-only facts leave the existing frame snapshot fields alone.
-    frame_metadata_pending <= accept_frame;
-    frame_metadata_data <= {s_connect, s_crc32, s_segment, s_phase};
-    metadata_data <= {
-      accept_failure || stop_frame ? 11'd0 :
-          (secure_mode && !owner_plain_duplicate && lmac_target && s_length != 0 ?
-            s_length - 11'd4 : s_length),
-      accept_failure ? {failure_info, failure_anchor, failure_terminal_low} :
-          {s_info, s_sample, s_last_low}
-    };
-  end
-  // The admission verdict arrives late. Compute both saturated increments
-  // from the counter alone, then select after the verdict; do not append
-  // a carry chain to the RX selection/LMAC/discard combinational path.
-  wire [15:0] drops_one = (&capacity_drops) ? 16'hffff : capacity_drops + 16'd1;
-  wire [15:0] drops_two = (&capacity_drops[15:1]) ? 16'hffff : capacity_drops + 16'd2;
+  // Unreserved paths have no classification, TAKE or scrub admission fence.
+  wire direct_accept = live && state == IDLE && s_valid && slot_available &&
+      (!RETAIN_SLOTS || !retained_consume);
+  wire accept_frame = retained_path ? frame_attempt && !discard_frame : direct_accept;
+  wire failure_owned = lmac_failure_offer && lmac_accept;
+  wire unpublished = (lmac_terminal && !push) || (cancel && lmac_owned);
+  wire reserve_window = !scrub_busy && state == IDLE && !s_valid && !failure_valid &&
+      (!RX_LMAC || !lmac_enable || lmac_ready);
 
-  // One short compare, one source-registered permission per class. Install
-  // context and wait two edges before opening RX/ARM; late grants cannot
-  // retroactively change the permission latched by the reply executor.
-  always @(posedge clk) begin
-    if (queue_rst || !retained_path) reservation_ok <= 0;
-    else begin
-      reservation_ok <= {2{observation_token == credit_token}} & credit_mask & ~observation_retire;
-      if (reserve_request && reserve_ready) reservation_ok <= 0;
-      if (accept_frame || stop_frame || mode_denied) reservation_ok[observation_self] <= 0;
-      if (accept_failure) reservation_ok[0] <= 0;
-    end
-  end
+  sle_phy_rx_slot_owner #(
+      .RETAIN_SLOTS(RETAIN_SLOTS)
+  ) slots (
+      .clk(clk),
+      .queue_rst(queue_rst),
+      .live(live),
+      .push(push),
+      .tail(tail),
+      .frame_ready(frame_ready),
+      .frame_valid(frame_valid),
+      .count(count),
+      .head(head),
+      .read_slot(read_slot),
+      .pop(pop),
+      .reclaim(reclaim),
+      .reclaim_slot(reclaim_slot),
+      .slot_available(slot_available),
+      .free_slot(free_slot),
+      .slot_request(slot_request),
+      .slot_op(slot_op),
+      .slot_index(slot_index),
+      .slot_generation(slot_generation),
+      .slot_ready(slot_ready),
+      .slot_done(slot_done),
+      .slot_code(slot_code),
+      .copy_done(copy_done),
+      .held(held),
+      .exhausted(exhausted),
+      .release_requested(release_requested),
+      .all_results_acked(all_results_acked),
+      .copy_in_progress(copy_in_progress),
+      .producer_drained(producer_drained),
+      .generation0(generation0),
+      .generation1(generation1),
+      .published(published),
+      .published_slot(published_slot),
+      .host_drained(host_drained),
+      .host_transport_idle(host_transport_idle)
+  );
 
-  // The RAM is scrubbed through its write port. The consume
-  // edge reads the OLD head; consumers must qualify that byte by the edge's
-  // frame_valid. Unsealed/stale bytes are never a publishable frame.
-  wire payload_write = scrub_active || plain_write || (copy_write && (!secure_mode || !lmac_owned));
-  wire [11:0] payload_write_address = scrub_active ? scrub_address :
-        {tail, plain_write ? crypto_plain_index : copy_addr};
-  wire [7:0] payload_write_data = scrub_active ? 8'd0 : plain_write ? crypto_plain_data : s_rd_data;
-  always @(posedge clk) begin
-    if (payload_write) payload_ram[payload_write_address] <= payload_write_data;
-  end
-  generate
-    if (1) begin : queue_read
-      always @(posedge clk)
-        if (SECURITY && scrub_active && scrub_all) rd_data <= 0;
-        else if (RETAIN_SLOTS ? (|copy_in_progress) : frame_valid)
-          rd_data <= payload_ram[{read_slot, rd_addr}];
-    end
-  endgenerate
+  sle_phy_rx_observation #(
+      .RETAIN_SLOTS(RETAIN_SLOTS),
+      .RX_RESERVATIONS(RX_RESERVATIONS),
+      .SECURITY(SECURITY)
+  ) observation (
+      .clk(clk),
+      .queue_rst(queue_rst),
+      .reserve_window(reserve_window),
+      .held(held),
+      .exhausted(exhausted),
+      .reserve_request(reserve_request),
+      .reserve_token(reserve_token),
+      .reserve_mask(reserve_mask),
+      .reserve_ready(reserve_ready),
+      .reserve_done(reserve_done),
+      .credit_token(credit_token),
+      .credit_mask(credit_mask),
+      .reservation_ok(reservation_ok),
+      .observation_token(observation_token),
+      .observation_retire(observation_retire),
+      .capacity_drops(capacity_drops),
+      .observation_valid(observation_valid),
+      .observation_length0(observation_length0),
+      .observation_length1(observation_length1),
+      .observation0(observation0),
+      .observation1(observation1),
+      .observation_self(observation_self),
+      .ingest_slot(ingest_slot),
+      .accept_frame(accept_frame),
+      .accept_failure(accept_failure),
+      .cut_failure(cut_failure),
+      .failure_owned(failure_owned),
+      .stop_frame(stop_frame),
+      .mode_denied(mode_denied),
+      .drop_frame(drop_frame),
+      .discard_failure(discard_failure),
+      .push(push),
+      .tail(tail),
+      .unpublished(unpublished),
+      .lmac_commit(lmac_commit),
+      .lmac_header_failure(lmac_header_failure),
+      .mic_failed(secure_mode && crypto_auth_status == 1),
+      .stopped(freeze || cancel),
+      .expired(!lmac_allow && !freeze && !cancel),
+      .strip_mic(secure_mode && !owner_plain_duplicate && lmac_target && s_length != 0),
+      .s_connect(s_connect),
+      .s_crc32(s_crc32),
+      .s_length(s_length),
+      .s_info(s_info),
+      .s_sample(s_sample),
+      .s_segment(s_segment),
+      .s_phase(s_phase),
+      .s_last_low(s_last_low),
+      .failure_crc(failure_crc),
+      .failure_anchor(failure_anchor),
+      .failure_terminal_low(failure_terminal_low),
+      .failure_info(failure_info),
+      .read_slot(read_slot),
+      .queue_read_metadata(queue_read_metadata),
+      .reclaim_slot(reclaim_slot),
+      .reclaim_nonempty(reclaim_nonempty)
+  );
 
-  // A secure build erases the actual published/private RAM after its last
-  // read and release. Failed unpublished copies are erased too. Reset uses
-  // the ordinary write port, preserving block RAM inference.
-  always @(posedge clk) begin
-    if (queue_rst) begin
-      scrub_active <= SECURITY != 0;
-      scrub_all <= 1;
-      scrub_address <= 0;
-      scrub_end <= 4095;
-      scrub_pending <= 0;
-      security_cleared <= 0;
-    end else if (SECURITY) begin
-      if (!security_destroy) security_cleared <= 0;
-      // Empty frames never write payload RAM. Its bank was initialized
-      // or scrubbed before reservation, so reclaim adds no secret bytes.
-      if (secure_mode && pop && metadata_length[reclaim_slot] != 0) scrub_pending[reclaim_slot] <= 1;
-      if (secure_mode && ((lmac_terminal && !push) || (cancel && lmac_owned)))
-        scrub_pending[0] <= 1;
-      if (scrub_active) begin
-        if (scrub_all && history_erase) begin
-          // Completion certifies both RAMs, including a contested last byte.
-          scrub_address <= scrub_address;
-        end else if (scrub_address == scrub_end) begin
-          scrub_active <= 0;
-          if (scrub_all && security_destroy) security_cleared <= 1;
-        end else scrub_address <= scrub_address + 1'b1;
-      end else if (security_destroy && !security_cleared && queue_idle && held == 0 && copy_in_progress == 0) begin
-        scrub_active <= 1;
-        scrub_all <= 1;
-        scrub_address <= 0;
-        scrub_end <= 4095;
-        scrub_pending <= 0;
-      end else if (|scrub_pending && queue_idle) begin
-        scrub_active <= 1;
-        scrub_all <= 0;
-        scrub_address <= {!scrub_pending[0], 11'd0};
-        scrub_end <= {!scrub_pending[0], 11'h7ff};
-        scrub_pending[!scrub_pending[0]] <= 0;
-      end
-    end
-  end
+  sle_phy_rx_payload_store #(
+      .LONG_TX(LONG_TX),
+      .RESIDENT_CACHE(RESIDENT_CACHE),
+      .SECURITY(SECURITY)
+  ) payload_store (
+      .clk(clk),
+      .queue_rst(queue_rst),
+      .tail(tail),
+      .copy_write(copy_write && (!secure_mode || !lmac_owned)),
+      .copy_addr(copy_addr),
+      .s_rd_data(s_rd_data),
+      .plain_write(plain_write),
+      .crypto_plain_index(crypto_plain_index),
+      .crypto_plain_data(crypto_plain_data),
+      .read_enable(RETAIN_SLOTS ? (|copy_in_progress) : frame_valid),
+      .read_slot(read_slot),
+      .rd_addr(rd_addr),
+      .rd_data(rd_data),
+      .queue_idle(queue_idle),
+      .slots_idle(held == 0 && copy_in_progress == 0),
+      .reclaim_erase(secure_mode && pop && reclaim_nonempty),
+      .reclaim_slot(reclaim_slot),
+      .private_erase(secure_mode && unpublished),
+      .security_destroy(security_destroy),
+      .erase_write(erase_write),
+      .erase_address(erase_address),
+      .scrub_busy(scrub_busy),
+      .security_cleared(security_cleared),
+      .history_write_zero(history_write_zero),
+      .history_address(history_address)
+  );
 
   generate
     if (RETAIN_SLOTS) begin : retained
-      localparam [2:0] C_IDLE = 0, C_MATCH = 1, C_APPLY = 2, C_FREE = 3, C_DONE = 4;
-      reg [2:0] command_state, op;
-      reg index, matched;
-      assign reclaim_slot = index;
-      // Never recycle a wrapped generation into an old identity. Exhausted
-      // banks remain unavailable until reset; software must end the instance.
-      wire [31:0] current_generation = index ? generation1 : generation0;
-      wire [31:0] next_generation = current_generation + 1'b1;
-      assign reclaim = (command_state == C_FREE || command_state == C_IDLE) && held[index] &&
-                release_requested[index] && all_results_acked[index] &&
-                !copy_in_progress[index] && producer_drained[index];
       if (RX_LMAC) begin : lmac
         wire installed, quarantined, expected_sn, link_valid;
         reg  owner_retire_pending;
@@ -857,9 +806,9 @@ module sle_phy_rx_frame_queue #(
             .HISTORY_ERASE(SECURITY)
         ) owner (
             .mic_blocked(mic_blocked),
-            .erase_valid((history_erase || history_scrub) && history_address[8:0] == 0),
+            .erase_valid(history_write_zero && history_address[8:0] == 0),
             .erase_slot(history_address[11:9]),
-            .history_write_zero(history_erase || history_scrub),
+            .history_write_zero(history_write_zero),
             .history_address(history_address),
             .context_switch_valid(context_switch_valid && switch_window),
             .context_switch_idle(switch_drained && cache_switch_ready),
@@ -938,7 +887,7 @@ module sle_phy_rx_frame_queue #(
             .delivery_valid(),
             .delivery_ids(),
             .delivery_lengths(),
-            .consume_valid(pop && !index),
+            .consume_valid(reclaim && !reclaim_slot),
             .consume_slot(1'b0),
             .access_settled(1'b1),
             .consume_id(operation_id),
@@ -981,45 +930,10 @@ module sle_phy_rx_frame_queue #(
       always @(posedge clk) begin
         if (queue_rst) begin
           state <= IDLE;
-          count <= 0;
-          head <= 0;
           tail <= 0;
           copy_addr <= 0;
           copy_length <= 0;
-          copy_slot <= 0;
           retained_consume <= 0;
-          held <= 0;
-          release_requested <= 0;
-          all_results_acked <= 0;
-          copy_in_progress <= 0;
-          producer_drained <= 0;
-          generation0 <= 0;
-          generation1 <= 0;
-          published <= 0;
-          published_slot <= 0;
-          exhausted <= 0;
-          command_state <= C_IDLE;
-          op <= 0;
-          index <= 0;
-          matched <= 0;
-          slot_ready_local <= 1;
-          slot_done_local <= 0;
-          slot_code_local <= 0;
-          reserve_ready <= retained_path && !SECURITY;
-          reserve_done <= 0;
-          credit_token <= 0;
-          credit_mask <= 0;
-          capacity_drops <= 0;
-          observation_valid <= 0;
-          observation_frame <= 0;
-          observation_crc_failed <= 0;
-          observation_stopped <= 0;
-          observation_duplicate <= 0;
-          observation_lmac_failed <= 0;
-          observation_mode_denied <= 0;
-          observation_expired <= 0;
-          observation_mic_failed <= 0;
-          observation_header_only <= 0;
           lmac_header_failure <= 0;
           lmac_owned <= 0;
           lmac_finish_wait <= 0;
@@ -1027,112 +941,6 @@ module sle_phy_rx_frame_queue #(
           lmac_finish_sent <= 0;
         end else begin
           retained_consume <= 0;
-          published <= push;
-          slot_done_local <= 0;
-          reserve_done <= 0;
-          if (retained_path) begin
-            // Independent terminal and sealed groups can coincide.
-            // Count both; parser sync-overflow is a different counter.
-            case ({
-              drop_frame, discard_failure
-            })
-              2'b01, 2'b10: capacity_drops <= drops_one;
-              2'b11: capacity_drops <= drops_two;
-              default: begin
-              end
-            endcase
-            reserve_ready <= !scrub_busy && state == IDLE && !(|credit_mask) &&
-                            !(|held) && !(|observation_valid) && !s_valid && !failure_valid &&
-                            (!RX_LMAC || !lmac_enable || lmac_ready);
-            if (reserve_request && reserve_ready) begin
-              reserve_done  <= 1;
-              reserve_ready <= 0;
-              credit_token  <= reserve_token;
-              credit_mask   <= reserve_mask & ~exhausted;
-            end
-            if (|observation_retire) begin
-              credit_mask <= credit_mask & ~observation_retire;
-              observation_valid <= observation_valid & ~observation_retire;
-              observation_duplicate <= observation_duplicate & ~observation_retire;
-              observation_lmac_failed <= observation_lmac_failed & ~observation_retire;
-              observation_mode_denied <= observation_mode_denied & ~observation_retire;
-              observation_expired <= observation_expired & ~observation_retire;
-              observation_header_only <= observation_header_only & ~observation_retire;
-              observation_mic_failed <= observation_mic_failed & ~observation_retire;
-            end
-            if (accept_failure) begin
-              credit_mask[0] <= 0;
-              observation_valid[0] <= !lmac_failure_offer || !lmac_accept;
-              observation_frame[0] <= 0;
-              observation_crc_failed[0] <= failure_crc;
-              observation_stopped[0] <= cut_failure;
-            end
-            if (mode_denied) begin
-              credit_mask[0] <= 0;
-              observation_valid[0] <= 1;
-              observation_frame[0] <= 0;
-              observation_mode_denied[0] <= 1;
-              observation_stopped[0] <= 0;
-            end
-            if ((lmac_terminal && !push) || (cancel && lmac_owned)) begin
-              observation_valid[0] <= 1;
-              observation_frame[0] <= 0;
-              observation_duplicate[0] <= lmac_commit && !lmac_header_failure && metadata_length[0] != 0;
-              observation_header_only[0] <= lmac_commit && !lmac_header_failure && metadata_length[0] == 0;
-              observation_lmac_failed[0] <= !lmac_commit && !lmac_header_failure;
-              observation_mic_failed[0] <= secure_mode && crypto_auth_status == 1;
-              observation_stopped[0] <= freeze || cancel;
-              observation_expired[0] <= !lmac_allow && !freeze && !cancel;
-            end
-            if (stop_frame) begin
-              credit_mask[observation_self] <= 0;
-              observation_valid[observation_self] <= 1;
-              observation_frame[observation_self] <= 0;
-              observation_crc_failed[observation_self] <= 0;
-              observation_stopped[observation_self] <= 1;
-            end
-          end
-          case ({
-            push, pop
-          })
-            2'b10: count <= count + 1'b1;
-            2'b01: count <= count - 1'b1;
-            default: begin
-            end
-          endcase
-          // With two banks the oldest bit plus held[] is the entire
-          // publication order record. Reclaiming the younger bank does
-          // not move head. A simultaneous last-pop/push names the new one.
-          if (pop && head == index) head <= ~head;
-          if (push) begin
-            held[tail] <= 1;
-            release_requested[tail] <= 0;
-            all_results_acked[tail] <= 0;
-            copy_in_progress[tail] <= 0;
-            producer_drained[tail] <= 0;
-            published_slot <= tail;
-            if (count == 0 || (pop && count == 1)) head <= tail;
-            if (retained_path) begin
-              observation_valid[tail]   <= 1;
-              observation_frame[tail]   <= 1;
-              observation_stopped[tail] <= 0;
-            end
-          end
-          if (pop) begin
-            held[index] <= 0;
-            if (&current_generation) exhausted[index] <= 1;
-            else if (index) generation1 <= next_generation;
-            else generation0 <= next_generation;
-          end
-          for (metadata_bank = 0; metadata_bank < 2; metadata_bank = metadata_bank + 1) begin
-            if (retained_path && metadata_pending[metadata_bank]) begin
-              {length_mem[metadata_bank], info_mem[metadata_bank], sample_mem[metadata_bank],
-               last_low_mem[metadata_bank]} <= metadata_data;
-              if (frame_metadata_pending)
-                {connect_mem[metadata_bank], crc32_mem[metadata_bank],
-                 segment_mem[metadata_bank], phase_mem[metadata_bank]} <= frame_metadata_data;
-            end
-          end
           // Only this producer FSM sees cancel. Existing copies and
           // ownership commands remain usable after session/config clear.
           if (cancel) begin
@@ -1145,7 +953,7 @@ module sle_phy_rx_frame_queue #(
             case (state)
               IDLE: begin
                 if (retained_path) begin
-                  if (lmac_failure_offer && lmac_accept) begin
+                  if (failure_owned) begin
                     lmac_owned <= 1;
                     lmac_header_failure <= 1;
                     lmac_finish_wait <= 0;
@@ -1156,7 +964,6 @@ module sle_phy_rx_frame_queue #(
                     if (discard_frame) retained_consume <= 1;
                     else begin
                       tail <= observation_self;
-                      credit_mask[observation_self] <= 0;
                       copy_addr <= 0;
                       copy_length <= s_length;
                       lmac_owned <= lmac_target;
@@ -1167,15 +974,8 @@ module sle_phy_rx_frame_queue #(
                       state <= s_length == 0 ? SEAL : WAIT_BYTE;
                     end
                   end
-                end else if (s_valid && !retained_consume && ((held | exhausted) != 2'b11)) begin
-                  tail <= held[0] || exhausted[0];
-                  connect_mem[held[0]||exhausted[0]] <= s_connect;
-                  crc32_mem[held[0]||exhausted[0]] <= s_crc32;
-                  length_mem[held[0]||exhausted[0]] <= s_length;
-                  info_mem[held[0]||exhausted[0]] <= s_info;
-                  sample_mem[held[0]||exhausted[0]] <= s_sample;
-                  segment_mem[held[0]||exhausted[0]] <= s_segment;
-                  phase_mem[held[0]||exhausted[0]] <= s_phase;
+                end else if (direct_accept) begin
+                  tail <= free_slot;
                   copy_addr <= 0;
                   copy_length <= s_length;
                   state <= s_length == 0 ? SEAL : WAIT_BYTE;
@@ -1206,64 +1006,6 @@ module sle_phy_rx_frame_queue #(
               end
               default:   state <= IDLE;
             endcase
-          // Copy completion has its own pin, so ACK/RELEASE may be
-          // processed while the shared read bank is pinned. A completion
-          // arriving during another command is remembered in the facts;
-          // the idle scanner eventually reclaims either eligible bank.
-          if (copy_done_local) copy_in_progress[copy_slot] <= 0;
-          case (command_state)
-            C_IDLE: begin
-              if (slot_request_local && slot_ready_local) begin
-                op <= slot_op_local;
-                index <= slot_index_local;
-                slot_ready_local <= 0;
-                command_state <= C_MATCH;
-              end else begin
-                index <= ~index;
-              end
-            end
-            C_MATCH: begin
-              // The requester holds its source-registered arguments through
-              // done; avoid a redundant 32-bit generation shadow here.
-              matched <= held[index] && slot_generation_local == current_generation;
-              command_state <= C_APPLY;
-            end
-            C_APPLY: begin
-              slot_code_local <= 0;
-              if (!matched) slot_code_local <= 1;
-              else
-                case (op)
-                  0:
-                  if (release_requested[index] || (|copy_in_progress)) slot_code_local <= 2;
-                  else begin
-                    copy_slot <= index;
-                    copy_in_progress[index] <= 1;
-                  end
-                  1: all_results_acked[index] <= 1;
-                  2: release_requested[index] <= 1;
-                  3: producer_drained[index] <= 1;
-                  4:
-                  if (!(release_requested[index] && all_results_acked[index] &&
-                                         !copy_in_progress[index] && producer_drained[index]))
-                    slot_code_local <= 2;
-                  default: slot_code_local <= 3;
-                endcase
-              slot_done_local <= 1;
-              command_state   <= matched && op <= 4 ? C_FREE : C_DONE;
-            end
-            C_FREE: begin
-              // Generation was checked before any operation. Background
-              // reclamation uses only current source-domain facts. A
-              // COPY request coinciding with reclaim is validated later
-              // against the advanced generation and is rejected.
-              command_state <= C_DONE;
-            end
-            C_DONE: begin
-              slot_ready_local <= 1;
-              command_state <= C_IDLE;
-            end
-            default: command_state <= C_IDLE;
-          endcase
         end
       end
     end else begin : legacy
@@ -1274,54 +1016,19 @@ module sle_phy_rx_frame_queue #(
         lmac_finish_wait <= 0;
         lmac_finish_delay <= 0;
         lmac_finish_sent <= 0;
-        observation_duplicate <= 0;
-        observation_lmac_failed <= 0;
-        observation_mode_denied <= 0;
-        observation_expired <= 0;
+        retained_consume <= 0;
       end
-      assign reclaim = 1'b0;
-      assign reclaim_slot = 1'b0;
-      // Procedural, not assign: these are regs, and .v files compile as Verilog.
-      always @(posedge clk)
-        {slot_ready_local, slot_done_local, slot_code_local, held, exhausted, release_requested,
-                 all_results_acked, copy_in_progress, producer_drained,
-                 generation0, generation1, published, published_slot,
-                 copy_slot, retained_consume} <= 0;
-      always @(posedge clk)
-        {reserve_ready, reserve_done, credit_token, credit_mask, capacity_drops,
-                 observation_valid, observation_frame, observation_crc_failed,
-                 observation_stopped} <= 0;
       always @(posedge clk) begin
         if (!live) begin
           state <= IDLE;
-          count <= 0;
-          head <= 0;
           tail <= 0;
           copy_addr <= 0;
           copy_length <= 0;
         end else begin
-          // One update owns occupancy. Simultaneous publication/consumption
-          // preserves count and moves BOTH pointers; no false empty pulse.
-          case ({
-            push, pop
-          })
-            2'b10: count <= count + 1'b1;
-            2'b01: count <= count - 1'b1;
-            default: begin
-            end
-          endcase
-          if (pop) head <= ~head;
           if (push) tail <= ~tail;
           case (state)
             IDLE:
-            if (s_valid && count < 2) begin
-              connect_mem[tail] <= s_connect;
-              crc32_mem[tail] <= s_crc32;
-              length_mem[tail] <= s_length;
-              info_mem[tail] <= s_info;
-              sample_mem[tail] <= s_sample;
-              segment_mem[tail] <= s_segment;
-              phase_mem[tail] <= s_phase;
+            if (direct_accept) begin
               copy_addr <= 0;
               copy_length <= s_length;
               state <= s_length == 0 ? SEAL : WAIT_BYTE;

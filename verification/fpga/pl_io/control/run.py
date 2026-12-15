@@ -22,12 +22,24 @@ from sim_runner import RX_HEADERS, CONTROL, RTL, Runner, aes8_sources, hashes, w
 
 SEC = FPGA / 'phy/sec_subsystem'
 
+FRAME_RX = [
+    'sle_phy_ft1_rx_config.v',
+    'sle_phy_rx_publish_arbiter.v',
+    'sle_phy_rx_group_aggregate.v',
+    'sle_phy_frame_rx.v',
+]
+RX_QUEUE = [
+    'sle_phy_rx_slot_owner.v',
+    'sle_phy_rx_observation.v',
+    'sle_phy_rx_payload_store.v',
+    'sle_phy_rx_frame_queue.v',
+]
 PHY = [
     'sle_phy_lag1.v',
     'sle_phy_fm_discriminator.v',
-    'sle_phy_frame_rx.v',
+    *FRAME_RX,
     'sle_phy_rx_frame_chain.v',
-    'sle_phy_rx_frame_queue.v',
+    *RX_QUEUE,
     'sle_lmac_plain_owner.v',
     'sle_lmac_rx_commit.v',
     'sle_lmac_tx_commit.v',
@@ -298,10 +310,23 @@ def transport(sim, args):
     flags = ['-g2005-sv', *(arg for folder in folders for arg in ('-y', str(folder)))]
     sources = [
         *aes,
+        *(RTL / name for name in PHY),
+        CONTROL / 'sle_sec_regs.v',
+        CONTROL / 'sle_sec_dispatch.v',
+        CONTROL / 'sle_sec_aes_arbiter.v',
+        CONTROL / 'sle_sec_staging.v',
+        CONTROL / 'sle_sec_subsystem.v',
         RTL / 'sle_phy_ft2_rx.v',
         RTL / 'sle_phy_ft2_rx_shared.v',
         RTL / 'sle_phy_ft2_eye_phase.v',
         RTL / 'sle_phy_ft2_front.v',
+        RTL / 'sle_phy_ft2_capture_score.v',
+        RTL / 'sle_phy_ft2_candidate_rank.v',
+        RTL / 'sle_phy_ft2_confirm_core.v',
+        RTL / 'sle_phy_ft2_timing_loop.v',
+        RTL / 'sle_phy_ft2_llr_pack.v',
+        RTL / 'sle_phy_ft2_rate_norm.v',
+        RTL / 'sle_phy_ft2_llr_fifo.v',
         RTL / 'sle_phy_ft2_symbol_rx.v',
         RTL / 'sle_phy_ft2_raw_rx.v',
         RTL / 'sle_phy_ft2_capture.v',
@@ -331,11 +356,15 @@ def transport(sim, args):
     if args.mode == 'transport':
         from phy.sec_subsystem.vectors import write_ccm
 
-        reply = sim.compile('tb_reply_exec', [FPGA / 'phy/reply/tb_reply_exec.sv'], flags=flags)
+        reply = sim.compile(
+            'tb_reply_exec',
+            [*(RTL / name for name in FRAME_RX), FPGA / 'phy/reply/tb_reply_exec.sv'],
+            flags=flags,
+        )
         run(reply)
         queue = sim.compile(
             'tb_sec_rx_queue',
-            [*aes, SEC / 'tb_sec_rx_queue.sv'],
+            [*aes, *(RTL / name for name in RX_QUEUE), SEC / 'tb_sec_rx_queue.sv'],
             flags=flags,
             parameters=dict(RESIDENT_CACHE=1, FAST_AES=1),
         )

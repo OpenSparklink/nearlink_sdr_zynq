@@ -2178,12 +2178,12 @@ module tb_io_transport #(
     put_event(3, tag, 0);
     play_peer();
     wait (io.publish_event);
-    if (rx.i_phy_queue.observation_duplicate !== 1 ||
+    if (rx.i_phy_queue.observation.observation_duplicate !== 1 ||
         io.final_ack_cpu !== ack || (ack && io.final_ack_tag_cpu != 'h21))
       $fatal(
           1,
           "duplicate or ACK lost across PHY: obs=%b ACK=%b/%h",
-          rx.i_phy_queue.observation_duplicate,
+          rx.i_phy_queue.observation.observation_duplicate,
           io.final_ack_cpu,
           io.final_ack_tag_cpu
       );

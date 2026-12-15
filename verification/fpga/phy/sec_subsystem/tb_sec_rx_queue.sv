@@ -505,7 +505,7 @@ module tb_sec_rx_queue #(
     end
     ck(!binding_hold && security === 0 && binding.secret_cpu === 0,
        "clear ACK follows source and CPU key erasure");
-    for (i = 0; i < 4096; i++) ck(dut.payload_ram[i] === 0, "physical queue plaintext erasure");
+    for (i = 0; i < 4096; i++) ck(dut.payload_store.payload_ram[i] === 0, "physical queue plaintext erasure");
     context_valid = 0;
     tick();
   endtask
@@ -530,7 +530,7 @@ module tb_sec_rx_queue #(
         while (scanned < 4096) begin
           @(posedge clk);
           ck(binding_hold && !dut.security_cleared, "no early CLEAR completion");
-          if (erase_write || (dut.scrub_active && dut.scrub_all)) begin
+          if (erase_write || (dut.payload_store.scrub_active && dut.payload_store.scrub_all)) begin
             expected = erase_write ? erase_address : scanned;
             ck(
                 dut.retained.lmac.owner.rx.erase_byte &&
@@ -543,7 +543,7 @@ module tb_sec_rx_queue #(
             if (!erase_write) begin
               if (expected[8:0] == 0) slots[expected[11:9]] = 1;
               scanned++;
-            end else if (dut.scrub_active && dut.scrub_all) collisions++;
+            end else if (dut.payload_store.scrub_active && dut.payload_store.scrub_all) collisions++;
           end
           #1;
           if (erase_write) begin

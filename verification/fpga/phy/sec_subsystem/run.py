@@ -73,7 +73,10 @@ def check(sim, top, args):
             vectors.write_kdf(sim.out)
             return run(sources, marker="PASS command rejection")
         sources.extend([RTL / "sle_sec_key_vault.v", *ecdh])
-        sources.append(CONTROL / "sle_sec_subsystem.v")
+        sources.extend(
+            CONTROL / f"sle_sec_{name}.v"
+            for name in ("regs", "dispatch", "aes_arbiter", "staging", "subsystem")
+        )
         vectors.write_vectors(sim.out)
         sim.lint(sources)
         run(sources, params={"TWO_PEERS": 1}, marker="bidirectional ECDH")
@@ -96,7 +99,10 @@ def check(sim, top, args):
         sources.extend(sorted(RTL.glob("sle_lmac_*.v")))
         sources.extend(sorted((CONTROL / "model_generated").glob("*.v")))
         sources.extend(CONTROL / f"sle_io_{name}.v" for name in ("security", "rx_owner", "sec_tx"))
-        sources.append(RTL / "sle_phy_rx_frame_queue.v")
+        sources.extend(
+            RTL / f"sle_phy_rx_{name}.v"
+            for name in ("slot_owner", "observation", "payload_store", "frame_queue")
+        )
 
     for n in ((1, 17, 251) if top == "tb_sec_ccm" else (17,)):
         vector = vectors.write_ccm(sim.out, n, 1, 1)

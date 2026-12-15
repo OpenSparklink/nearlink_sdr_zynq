@@ -38,7 +38,7 @@ module sle_phy_ft2_rx_shared (
     output reg [23:0] crc24_remainder,
     input wire frame_pop,
     input wire [7:0] rd_addr,
-    output reg [7:0] rd_data,
+    output wire [7:0] rd_data,
     output reg frame_valid,
     frame_a2,
     output reg [35:0] frame_header,
@@ -60,44 +60,27 @@ module sle_phy_ft2_rx_shared (
   assign candidate_busy = a2_mode && (active || frame_start);
   reg [10:0] last_data_pos;
   wire reject_header, empty_end, overflow;
-  // Normalize the fixed 16 MS/s radio stream to eight samples/symbol.
-  // 1M decimates by two with a centered [1,2,1] anti-alias filter.
-  // 4M interpolates a midpoint between raw samples, then emits the raw point
-  // on the following processing clock. Abort a candidate on input overrun.
-  reg signed [15:0] prior_i, prior_q, older_i, older_q;
-  reg [63:0] prior_tag;
-  reg have_one, have_two, raw_pending;
-  always @(posedge clk) begin
-    if (rst || stop) begin
-      have_one <= 0;
-      have_two <= 0;
-      raw_pending <= 0;
-    end else begin
-      raw_pending <= rate == 2 && s_valid;
-      if (s_valid) begin
-        have_one  <= 1;
-        have_two  <= have_one;
-        prior_i   <= s_i;
-        prior_q   <= s_q;
-        prior_tag <= s_sample;
-        older_i   <= prior_i;
-        older_q   <= prior_q;
-      end
-    end
-  end
-  wire signed [17:0] filtered_i = s_i + older_i + ($signed(prior_i) <<< 1);
-  wire signed [17:0] filtered_q = s_q + older_q + ($signed(prior_q) <<< 1);
-  wire signed [16:0] mid_i = s_i + prior_i, mid_q = s_q + prior_q;
-  wire interp = rate == 2;
-  wire decimate = rate == 0;
-  wire midpoint = interp && s_valid && have_one;
-  wire rate_valid = decimate ? s_valid && have_two && s_sample[0] :
-                    interp ? midpoint || raw_pending : s_valid;
-  wire signed [15:0] input_i = decimate ? filtered_i[17:2] :
-                                interp ? (midpoint ? mid_i[16:1] : prior_i) : s_i;
-  wire signed [15:0] input_q = decimate ? filtered_q[17:2] :
-                                interp ? (midpoint ? mid_q[16:1] : prior_q) : s_q;
-  wire [63:0] input_tag = interp || decimate ? prior_tag : s_sample;
+
+  wire decimate, midpoint, overrun, rate_valid;
+  wire signed [15:0] input_i, input_q;
+  wire [63:0] input_tag;
+  sle_phy_ft2_rate_norm normalize (
+      .clk(clk),
+      .clear(rst || stop),
+      .s_valid(s_valid),
+      .s_i(s_i),
+      .s_q(s_q),
+      .s_sample(s_sample),
+      .rate(rate),
+      .decimate(decimate),
+      .midpoint(midpoint),
+      .overrun(overrun),
+      .rate_valid(rate_valid),
+      .input_i(input_i),
+      .input_q(input_q),
+      .input_tag(input_tag)
+  );
+
   // Decimation leaves two raw ADC phases for each 8-SPS decision. Measure
   // the square-law eye opening on the original 16-SPS signal; a full sync
   // spans 32 symbols. Retain the best neighbouring raw phase for each pair.
@@ -119,7 +102,7 @@ module sle_phy_ft2_rx_shared (
       .clk(clk),
       .rst(rst),
       .enable(enable && a2_mode),
-      .cancel(cancel || reject_header || overflow || empty_end || (interp && s_valid && raw_pending)),
+      .cancel(cancel || reject_header || overflow || empty_end || overrun),
       .s_valid(rate_valid),
       .s_i(input_i),
       .s_q(input_q),
@@ -144,15 +127,15 @@ module sle_phy_ft2_rx_shared (
   reg [27:0] header_bits;
   reg [11:0] bit_count, bits_left;
   reg [11:0] header_crc;
-  reg [6:0] byte_shift, white;
+  reg [ 6:0] byte_shift;
   reg block_start, schedule_block, final_block;
   reg [ 3:0] log_n;
   reg [10:0] k;
   wire core_ready, polar_valid, polar_bit, polar_done;
   wire uncoded_header = header_bits[3:0] == 8;
   wire uncoded_body = body && uncoded_header;
-  reg signed [7:0] fifo_q;
-  reg fifo_q_valid;
+  wire signed [7:0] fifo_q;
+  wire fifo_q_valid;
   // Header decoding can finish after body LLRs arrive. Consume those bits
   // from the same dewhitened FIFO for the uncoded QPSK payload.
   wire info_valid = uncoded_body ? fifo_q_valid : polar_valid;
@@ -172,31 +155,34 @@ module sle_phy_ft2_rx_shared (
   assign empty_end = header_end && !reject_header && connection_length == 0;
   wire finish_candidate = active && body && core_done && final_block;
   wire body_crc_ok = body_complete && bit_count == wire_bits + 12'd23 && next_data_crc == 0;
-  reg [10:0] write_ptr, read_ptr, reads_left;
-  wire full = (write_ptr[9:0] == read_ptr[9:0]) && (write_ptr[10] != read_ptr[10]);
-  wire read_issue = active && (uncoded_body || (core_ready && reads_left != 0)) && write_ptr != read_ptr;
-  wire write_issue = active && soft_valid;
-  assign overflow = write_issue && full;
+
   wire flush = rst || stop || frame_start || overflow || reject_header || empty_end;
-  reg signed [7:0] fifo[0:1023];
-  always @(posedge clk) begin
-    if (frame_start) white <= {1'b1, cfg_slot};
-    else if (write_issue) white <= {white[5:0], 1'b0} ^ (white[6] ? 7'h11 : 7'h00);
-    if (write_issue && !full) fifo[write_ptr[9:0]] <= white[6] ? -soft_bit : soft_bit;
-    if (read_issue) fifo_q <= fifo[read_ptr[9:0]];
-    if (flush) begin
-      write_ptr <= 0;
-      read_ptr <= 0;
-      reads_left <= 0;
-      fifo_q_valid <= 0;
-    end else begin
-      if (write_issue) write_ptr <= write_ptr + 1'b1;
-      if (read_issue) read_ptr <= read_ptr + 1'b1;
-      if (block_start) reads_left <= 11'd1 << log_n;
-      else if (read_issue && !uncoded_body) reads_left <= reads_left - 1'b1;
-      fifo_q_valid <= read_issue;
-    end
-  end
+  reg published_bank;
+  wire byte_ready = active && body && info_valid && bit_count < wire_bits && (&bit_count[2:0]);
+  wire [7:0] decoded_byte = {info_bit, byte_shift};
+  sle_phy_ft2_llr_fifo storage (
+      .clk(clk),
+      .flush(flush),
+      .frame_start(frame_start),
+      .cfg_slot(cfg_slot),
+      .active(active),
+      .soft_valid(soft_valid),
+      .soft_bit(soft_bit),
+      .uncoded_body(uncoded_body),
+      .core_ready(core_ready),
+      .block_start(block_start),
+      .log_n(log_n),
+      .overflow(overflow),
+      .fifo_q_valid(fifo_q_valid),
+      .fifo_q(fifo_q),
+      .published_bank(published_bank),
+      .byte_ready(byte_ready),
+      .byte_index(bit_count[10:3]),
+      .decoded_byte(decoded_byte),
+      .rd_addr(rd_addr),
+      .rd_data(rd_data)
+  );
+
   sle_phy_polar_sc #(
       .GENERAL_K(0)
   ) decoder (
@@ -233,15 +219,6 @@ module sle_phy_ft2_rx_shared (
                           left256 != 0 ? 8 : left128 != 0 ? 7 : 6;
   wire [10:0] capacity = left1024 ? 768 : left512 != 0 ? 382 :
                          left256 != 0 ? 189 : left128 != 0 ? 90 : 45;
-
-  reg published_bank;
-  reg [7:0] payload[0:511];
-  wire byte_ready = active && body && info_valid && bit_count < wire_bits && (&bit_count[2:0]);
-  wire [7:0] decoded_byte = {info_bit, byte_shift};
-  always @(posedge clk) begin
-    rd_data <= payload[{published_bank, rd_addr}];
-    if (byte_ready) payload[{!published_bank, bit_count[10:3]}] <= decoded_byte;
-  end
 
   always @(posedge clk) begin
     block_start <= 0;

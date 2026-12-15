@@ -41,9 +41,9 @@ module sle_phy_frame_rx #(
     input wire [31:0] cfg_crc_init,
     output wire cfg_busy,
     output wire cfg_valid,
-    output reg cfg_reject,
-    output reg [2:0] cfg_error,
-    output reg [31:0] cfg_reject_count,
+    output wire cfg_reject,
+    output wire [2:0] cfg_error,
+    output wire [31:0] cfg_reject_count,
     input wire s_valid,
     output wire s_ready,
     input wire s_bit,
@@ -99,32 +99,58 @@ module sle_phy_frame_rx #(
     input wire [199:0] reply_publish_allow,
     input wire [3:0] transport_publish_valid,
     input wire [23:0] transport_publish_allow,
-    output reg agg_hdr_valid,
-    output reg [3:0] agg_hdr_lanes,
-    output reg [3:0] agg_hdr_agree_lanes,
-    output reg [3:0] agg_hdr_within24_lanes,
-    output reg [31:0] agg_hdr_sync32,
-    output reg [19:0] agg_hdr_info,
-    output reg agg_body_valid,
-    output reg [3:0] agg_body_ok_lanes,
-    output reg [3:0] agg_body_fail_lanes,
-    output reg [3:0] agg_body_trunc_lanes,
-    output reg [31:0] agg_body_sync32,
-    output reg [19:0] agg_body_info,
+    output wire agg_hdr_valid,
+    output wire [3:0] agg_hdr_lanes,
+    output wire [3:0] agg_hdr_agree_lanes,
+    output wire [3:0] agg_hdr_within24_lanes,
+    output wire [31:0] agg_hdr_sync32,
+    output wire [19:0] agg_hdr_info,
+    output wire agg_body_valid,
+    output wire [3:0] agg_body_ok_lanes,
+    output wire [3:0] agg_body_fail_lanes,
+    output wire [3:0] agg_body_trunc_lanes,
+    output wire [31:0] agg_body_sync32,
+    output wire [19:0] agg_body_info,
     // Four six-bit sync tags in discriminator samples at rate 3.
-    output reg [23:0] agg_body_sync_low,
-    output reg [23:0] agg_terminal_low
+    output wire [23:0] agg_body_sync_low,
+    output wire [23:0] agg_terminal_low
 );
-  reg active;
-  reg wide_symbols, access_at_16;
-  assign access16 = MULTIRATE && access_at_16;
+  wire active;
+  wire [6:0] seed;
+  wire connect_mode, crc32_mode;
+  wire [31:0] sync_word, crc_init;
+  sle_phy_ft1_rx_config #(
+      .MULTIRATE(MULTIRATE),
+      .SINGLE_TRACK(SINGLE_TRACK)
+  ) configuration (
+      .clk(clk),
+      .rst(rst),
+      .cancel(cancel),
+      .cfg_load(cfg_load),
+      .cfg_rate(cfg_rate),
+      .cfg_factory(cfg_factory),
+      .cfg_seed(cfg_seed),
+      .cfg_connect(cfg_connect),
+      .cfg_lid(cfg_lid),
+      .cfg_crc32(cfg_crc32),
+      .cfg_crc_init(cfg_crc_init),
+      .cfg_busy(cfg_busy),
+      .cfg_reject(cfg_reject),
+      .cfg_error(cfg_error),
+      .cfg_reject_count(cfg_reject_count),
+      .active(active),
+      .seed(seed),
+      .connect_mode(connect_mode),
+      .crc32_mode(crc32_mode),
+      .crc_init(crc_init),
+      .sync_word(sync_word),
+      .eight_sps(eight_sps),
+      .access16(access16)
+  );
+
   wire [63:0] native_sample = access16 ? {s_sample[61:0], 2'b0} : s_sample;
-  assign eight_sps = MULTIRATE && wide_symbols;
   wire [1:0] sample_phase = eight_sps ? s_sample[2:1] : s_sample[1:0];
   wire phase_strobe = !eight_sps || !s_sample[0];
-  reg [6:0] seed;
-  reg connect_mode, crc32_mode;
-  reg [31:0] sync_word, crc_init;
   assign cfg_sync_word = sync_word;
   assign frame_connect = connect_mode;
   assign frame_crc32   = crc32_mode;
@@ -135,8 +161,9 @@ module sle_phy_frame_rx #(
   reg [63:0] expected_sample;
   reg sample_wrap;
   reg [63:0] segment;
-  reg selected_valid;
-  reg [1:0] selected, read_selected;
+  wire selected_valid;
+  wire [1:0] selected;
+  reg [1:0] read_selected;
   wire control = rst || cancel || cfg_load;
   wire release_lanes = STREAM_RELEASE ? stream_release : 1'b0;
   assign cfg_valid = active && !control;
@@ -158,60 +185,10 @@ module sle_phy_frame_rx #(
   end
   assign symbol_stop = |(fail12 | fail24 | fail32 | unsupported | ev_body_ok);
   wire [3:0] lane_drained;
-  // A body seal waits for its own executor verdict, including empty A2.
-  // Results are retained with the sealed lane, not sampled from live ARM
-  // state during arbitration. A reset/config/release discards pending work.
-  reg [3:0] publish_pending, publish_allowed;
-  reg [3:0] publish_scoped;
-  localparam GROUP_BITS = GROUP_AGGREGATE ? 16 : 192;
-  localparam KEY_BITS   = GROUP_AGGREGATE ? 48 : 128;
-  wire [3:0] return_valid = GROUP_AGGREGATE ? transport_publish_valid : reply_publish_valid;
-  wire [GROUP_BITS+7:0] verdict = GROUP_AGGREGATE ? transport_publish_allow : reply_publish_allow;
-  reg [4*GROUP_BITS-1:0] publish_group;
-  reg publish_retired_valid;
-  reg [GROUP_BITS-1:0] publish_retired_group;
-  wire [3:0] group_closed, group_retired;
-  wire choice_live;
-  wire [3:0] candidates = REPLY_ADMISSION ?
-        full & ~publish_pending & publish_allowed & group_closed & ~group_retired : full;
-  wire [3:0] discard = REPLY_ADMISSION ?
-        full & ~publish_pending & (~publish_allowed | group_retired) : 4'b0;
-  integer pub_lane;
-  always @(posedge clk) begin
-    if (control || release_lanes) begin
-      publish_pending <= 0;
-      publish_allowed <= 0;
-      publish_scoped <= 0;
-      publish_group <= 0;
-      publish_retired_valid <= 0;
-      publish_retired_group <= 0;
-    end else begin
-      // Keep the exact executor group, not a distance from the winning
-      // body or a live tracked mask. Late seals receive this same key
-      // and are discarded too. Unarmed records never replace the key.
-      if (REPLY_ADMISSION && frame_valid && frame_ready && publish_scoped[selected]) begin
-        publish_retired_valid <= 1;
-        publish_retired_group <= publish_group[selected*GROUP_BITS+:GROUP_BITS];
-      end
-      for (pub_lane = 0; pub_lane < 4; pub_lane = pub_lane + 1) begin
-        if (return_valid[pub_lane] && (publish_pending[pub_lane] || full[pub_lane])) begin
-          publish_pending[pub_lane] <= 0;
-          publish_allowed[pub_lane] <= verdict[pub_lane];
-          publish_scoped[pub_lane] <= verdict[pub_lane+4];
-          publish_group[pub_lane*GROUP_BITS+:GROUP_BITS] <= verdict[GROUP_BITS+7:8];
-        end
-        if (ev_body_ok[pub_lane]) begin
-          publish_pending[pub_lane] <= 1;
-          publish_allowed[pub_lane] <= 0;
-        end
-      end
-    end
-  end
   wire [10:0] lengths[0:3];
   wire [19:0] infos[0:3];
   wire [63:0] samples[0:3];
   wire [63:0] segments[0:3];
-  assign frame_valid = selected_valid && !control && !release_lanes && choice_live;
   assign frame_phase = selected;
   assign frame_length = lengths[selected];
   assign frame_info = infos[selected];
@@ -323,13 +300,19 @@ module sle_phy_frame_rx #(
     end
   endgenerate
 
+
+  localparam KEY_BITS = GROUP_AGGREGATE ? 48 : 128;
+  wire [4*KEY_BITS-1:0] lane_keys;
+  wire [127:0] sync32;
+  wire [3:0] group_closed, discard, lane_consume;
   assign ev_terminal = SINGLE_TRACK ? source_now : native_sample;
   genvar g;
   generate
     for (g = 0; g < 4; g = g + 1) begin : lanes
       localparam [1:0] PHASE = g;
-      assign group_retired[g] = publish_scoped[g] && publish_retired_valid &&
-                publish_group[g*GROUP_BITS+:GROUP_BITS] == publish_retired_group;
+      assign lane_keys[g*KEY_BITS+:KEY_BITS] = GROUP_AGGREGATE ?
+          {segments[g][15:0], samples[g][31:0]} : {segments[g], samples[g]};
+      assign sync32[g*32+:32] = samples[g][31:0];
       // Empty A2 seals on its header edge. Wait two more symbols so a late
       // ARM can claim or reject an earlier phase before publication.
       // A segment boundary closes the old group as well. Nonempty bodies
@@ -381,9 +364,7 @@ module sle_phy_frame_rx #(
         wire bit_valid = active_bit_valid && bit_lane == PHASE;
         wire accept = bit_valid && !clear && !gap;
         wire parse = accept && !full;
-        wire consume = (discard[g] && !(FRAME_LEASE && payload_hold[g])) ||
-                       (frame_ready && selected == PHASE &&
-                        (frame_valid || (FRAME_LEASE && payload_hold[g] && selected_valid)));
+        wire consume = lane_consume[g];
         wire soft_claim = SINGLE_TRACK && g < 2 && g == free_lane && !candidate_held && soft_sync;
         wire fenced = RX_RESERVATIONS && !admission && state == SEARCH;
         // Raw probe for hierarchical observers, including on idle phases.
@@ -508,308 +489,79 @@ module sle_phy_frame_rx #(
     end
   endgenerate
 
-  // Only truncation can originate on several real lanes at once. Keep the
-  // header leader and its peer mask together even for coincident verdicts.
-  function [1:0] first_lane(input [3:0] lanes_valid);
-    first_lane = lanes_valid[0] ? 0 : lanes_valid[1] ? 1 : lanes_valid[2] ? 2 : 3;
-  endfunction
-  generate
-    if (GROUP_AGGREGATE) begin : aggregate
-      wire [ 3:0] bodies = ev_body_ok | ev_body_fail | ev_truncated;
-      wire [ 1:0] head = first_lane(ev_header_ok);
-      wire [ 1:0] body = first_lane(bodies);
-      wire [31:0] head_tag = samples[head][31:0];
-      wire [3:0] within_span, agree;
-      wire [23:0] low_tags;
-      for (g = 0; g < 4; g = g + 1) begin : peers
-        // Subtract modulo 2^32 before narrowing. Both windows fit in a
-        // signed byte, so share the sign-extension check across them.
-        (* use_dsp = "yes" *) wire [31:0] distance;
-        assign distance = samples[g][31:0] - head_tag;
-        wire fits_byte = !(|distance[31:7]) || (&distance[31:7]);
-        wire signed [7:0] delta = distance[7:0];
-        wire signed [7:0] near_span = access16 ? 8'sd32 : 8'sd8;
-        wire near_head = fits_byte && delta >= -near_span && delta <= near_span;
-        // A previously sealed bank can be eight from the claim even if
-        // this beat's leader differs from the claim by sixteen.
-        wire signed [7:0] peer_span = access16 ? 8'sd96 : 8'sd24;
-        assign within_span[g] = fits_byte && delta >= -peer_span && delta <= peer_span;
-        assign agree[g] = ev_header_ok[g] && near_head && infos[g] == infos[head];
-        assign low_tags[g*6+:6] = access16 ? samples[g][7:2] : samples[g][5:0];
-      end
-      always @(posedge clk) begin
-        agg_hdr_lanes <= control || release_lanes ? 0 : ev_header_ok;
-        agg_hdr_valid <= !control && !release_lanes && |ev_header_ok;
-        agg_body_valid <= !control && !release_lanes && |bodies;
-        agg_hdr_within24_lanes <= within_span;
-        agg_hdr_agree_lanes <= agree;
-        agg_hdr_sync32 <= head_tag;
-        agg_hdr_info <= infos[head];
-        agg_body_ok_lanes <= control || release_lanes ? 0 : ev_body_ok;
-        agg_body_fail_lanes <= control || release_lanes ? 0 : ev_body_fail;
-        agg_body_trunc_lanes <= control || release_lanes ? 0 : ev_truncated;
-        agg_body_sync32 <= samples[body][31:0];
-        agg_body_info <= infos[body];
-        agg_body_sync_low <= low_tags;
-        agg_terminal_low <= ev_terminal[23:0];
-      end
-    end else begin : no_aggregate
-      initial begin
-        agg_hdr_valid = 0;
-        agg_hdr_lanes = 0;
-        agg_hdr_agree_lanes = 0;
-        agg_hdr_within24_lanes = 0;
-        agg_hdr_sync32 = 0;
-        agg_hdr_info = 0;
-        agg_body_valid = 0;
-        agg_body_ok_lanes = 0;
-        agg_body_fail_lanes = 0;
-        agg_body_trunc_lanes = 0;
-        agg_body_sync32 = 0;
-        agg_body_info = 0;
-        agg_body_sync_low = 0;
-        agg_terminal_low = 0;
-      end
-    end
-  endgenerate
+  wire [3:0] publish_pending;
+  wire arbitration_drained;
+  // Keep the reply executor's hierarchical probes at the receiver boundary.
+  localparam GROUP_BITS = GROUP_AGGREGATE ? 16 : 192;
+  wire [3:0] publish_allowed;
+  wire [4*GROUP_BITS-1:0] publish_group;
+  wire [GROUP_BITS-1:0] publish_retired_group;
+  sle_phy_rx_publish_arbiter #(
+      .REPLY_ADMISSION(REPLY_ADMISSION),
+      .RX_RESERVATIONS(RX_RESERVATIONS),
+      .FRAME_LEASE(FRAME_LEASE),
+      .GROUP_AGGREGATE(GROUP_AGGREGATE),
+      .GROUP_BITS(GROUP_BITS),
+      .KEY_BITS(KEY_BITS)
+  ) publish (
+      .clk(clk),
+      .clear(clear),
+      .full(full),
+      .lane_keys(lane_keys),
+      .group_closed(group_closed),
+      .ev_body_ok(ev_body_ok),
+      .reply_publish_valid(reply_publish_valid),
+      .reply_publish_allow(reply_publish_allow),
+      .transport_publish_valid(transport_publish_valid),
+      .transport_publish_allow(transport_publish_allow),
+      .payload_hold(payload_hold),
+      .frame_ready(frame_ready),
+      .frame_valid(frame_valid),
+      .selected(selected),
+      .selected_valid(selected_valid),
+      .discard(discard),
+      .consume(lane_consume),
+      .publish_pending(publish_pending),
+      .publish_allowed(publish_allowed),
+      .publish_group(publish_group),
+      .publish_retired_group(publish_retired_group),
+      .arbitration_drained(arbitration_drained)
+  );
 
-  function [KEY_BITS-1:0] frame_key(input [63:0] seg, tag);
-    frame_key = GROUP_AGGREGATE ? {seg[15:0], tag[31:0]} : {seg, tag};
-  endfunction
+  sle_phy_rx_group_aggregate #(
+      .GROUP_AGGREGATE(GROUP_AGGREGATE)
+  ) aggregate (
+      .clk(clk),
+      .clear(clear),
+      .access16(access16),
+      .ev_header_ok(ev_header_ok),
+      .ev_body_ok(ev_body_ok),
+      .ev_body_fail(ev_body_fail),
+      .ev_truncated(ev_truncated),
+      .sync32(sync32),
+      .ev_info(ev_info),
+      .terminal_low(ev_terminal[23:0]),
+      .agg_hdr_valid(agg_hdr_valid),
+      .agg_hdr_lanes(agg_hdr_lanes),
+      .agg_hdr_agree_lanes(agg_hdr_agree_lanes),
+      .agg_hdr_within24_lanes(agg_hdr_within24_lanes),
+      .agg_hdr_sync32(agg_hdr_sync32),
+      .agg_hdr_info(agg_hdr_info),
+      .agg_body_valid(agg_body_valid),
+      .agg_body_ok_lanes(agg_body_ok_lanes),
+      .agg_body_fail_lanes(agg_body_fail_lanes),
+      .agg_body_trunc_lanes(agg_body_trunc_lanes),
+      .agg_body_sync32(agg_body_sync32),
+      .agg_body_info(agg_body_info),
+      .agg_body_sync_low(agg_body_sync_low),
+      .agg_terminal_low(agg_terminal_low)
+  );
 
-  function transport_less(input [47:0] a, b);
-    transport_less = a[47:32] == b[47:32] ? $signed(a[31:0] - b[31:0]) < 0 :
-        $signed(a[47:32] - b[47:32]) < 0;
-  endfunction
-  // Segment precedes sample: a backwards tag after a gap must not insert a
-  // newer frame between the still-sealed phase duplicates of an older one.
-  // Register pair winners to avoid a deep 128-bit comparison chain.
-  wire [KEY_BITS-1:0] key0 = frame_key(segments[0], samples[0]);
-  wire [KEY_BITS-1:0] key1 = frame_key(segments[1], samples[1]);
-  wire [KEY_BITS-1:0] key2 = frame_key(segments[2], samples[2]);
-  wire [KEY_BITS-1:0] key3 = frame_key(segments[3], samples[3]);
-  wire lower_less = GROUP_AGGREGATE ? transport_less(key1, key0) : key1 < key0;
-  wire upper_less = GROUP_AGGREGATE ? transport_less(key3, key2) : key3 < key2;
-  wire lo_one = candidates[1] && (!candidates[0] || lower_less);
-  wire hi_three = candidates[3] && (!candidates[2] || upper_less);
-  wire lo_valid = candidates[0] || candidates[1];
-  wire hi_valid = candidates[2] || candidates[3];
-  reg pair_pending, winner_pending, winner_hi, lo_valid_reg, hi_valid_reg;
   // Sealed parser lanes and pending publication/arbitration are producer
   // work. Retained queue frames live downstream and are deliberately absent.
-  assign groups_drained = (&lane_drained) && !selected_valid && !pair_pending && !winner_pending &&
+  assign groups_drained = (&lane_drained) && !selected_valid && arbitration_drained &&
         (!REPLY_ADMISSION || !(|publish_pending)) && !(|ev_header_ok) && !(|ev_body_ok) &&
         !(|ev_body_fail) && !(|ev_truncated) && !agg_hdr_valid && !agg_body_valid;
-  reg [KEY_BITS-1:0] lo_key_reg, hi_key_reg;
-  reg [1:0] lo_choice_reg, hi_choice_reg;
-  reg lo_scoped_reg, hi_scoped_reg;
-  reg [GROUP_BITS-1:0] lo_group_reg, hi_group_reg;
-  // RETAINED stops the second tournament compare before live identity/revoke
-  // checks and queue write control. Chunk predicates bound the comparator
-  // carry depth. The extra winner edge retains the same held pair bundle.
-  function key_less;
-    input [127:0] a, b;
-    begin
-      key_less = a[127:96] < b[127:96] ||
-                (a[127:96] == b[127:96] && (a[95:64] < b[95:64] ||
-                (a[95:64] == b[95:64] && (a[63:32] < b[63:32] ||
-                (a[63:32] == b[63:32] && a[31:0] < b[31:0])))));
-    end
-  endfunction
-  wire pair_less;
-  generate
-    if (GROUP_AGGREGATE) assign pair_less = transport_less(hi_key_reg, lo_key_reg);
-    else assign pair_less = key_less(hi_key_reg, lo_key_reg);
-  endgenerate
-  wire next_hi = hi_valid_reg && (!lo_valid_reg || pair_less);
-  wire direct_less = GROUP_AGGREGATE ? transport_less(
-      hi_key_reg, lo_key_reg
-  ) : hi_key_reg < lo_key_reg;
-  wire use_hi = RX_RESERVATIONS ? winner_hi : hi_valid_reg && (!lo_valid_reg || direct_less);
-  wire choice_valid = lo_valid || hi_valid;
-  wire [1:0] choice = use_hi ? hi_choice_reg : lo_choice_reg;
-  wire [KEY_BITS-1:0] choice_key = use_hi ? hi_key_reg : lo_key_reg;
-  wire choice_scoped = use_hi ? hi_scoped_reg : lo_scoped_reg;
-  wire [GROUP_BITS-1:0] choice_group = use_hi ? hi_group_reg : lo_group_reg;
-  // Revalidate BOTH arbitration stages. A registered return may revoke a
-  // candidate on the very edge that snapshots it. Also reject slot reuse or
-  // an unarmed->scoped change, even when that lane is still full/allowed.
-  // Pair registers remain held while selected_valid, so the same identity
-  // check retires a selection which loses eligibility after installation.
-  // verilog_format: off
-    assign choice_live = full[choice] &&
-        frame_key(segments[choice], samples[choice]) == choice_key &&
-        (!REPLY_ADMISSION ||
-         (!publish_pending[choice] && publish_allowed[choice] && !group_retired[choice] &&
-          publish_scoped[choice] == choice_scoped &&
-          (!choice_scoped || publish_group[choice*GROUP_BITS +:GROUP_BITS] == choice_group) &&
-          (!return_valid[choice] ||
-           (verdict[choice] && verdict[choice+4] == choice_scoped &&
-            (!choice_scoped || verdict[GROUP_BITS+7:8] == choice_group)))));
-    // verilog_format: on
-
-  always @(posedge clk) begin
-    if (control || release_lanes) begin
-      pair_pending <= 0;
-      winner_pending <= 0;
-      winner_hi <= 0;
-      lo_valid_reg <= 0;
-      hi_valid_reg <= 0;
-      lo_key_reg <= 0;
-      hi_key_reg <= 0;
-      lo_choice_reg <= 0;
-      hi_choice_reg <= 0;
-      lo_scoped_reg <= 0;
-      hi_scoped_reg <= 0;
-      lo_group_reg <= 0;
-      hi_group_reg <= 0;
-    end else if (!selected_valid) begin
-      if (pair_pending) begin
-        pair_pending <= 0;
-        winner_pending <= RX_RESERVATIONS;
-        winner_hi <= next_hi;
-      end else if (winner_pending) winner_pending <= 0;
-      else if (choice_valid) begin
-        pair_pending <= 1;
-        lo_valid_reg <= lo_valid;
-        hi_valid_reg <= hi_valid;
-        lo_key_reg <= lo_one ? key1 : key0;
-        hi_key_reg <= hi_three ? key3 : key2;
-        lo_choice_reg <= {1'b0, lo_one};
-        hi_choice_reg <= {1'b1, hi_three};
-        lo_scoped_reg <= publish_scoped[{1'b0, lo_one}];
-        hi_scoped_reg <= publish_scoped[{1'b1, hi_three}];
-        lo_group_reg <= publish_group[{1'b0, lo_one}*GROUP_BITS+:GROUP_BITS];
-        hi_group_reg <= publish_group[{1'b1, hi_three}*GROUP_BITS+:GROUP_BITS];
-      end
-    end
-  end
-
-  // Runtime LID BCH construction from G1 6.1.3.1, printed pp5-6/PDF13-14.
-  // a_tilde=(lid<<2)|1, remainder=(a_tilde<<5) mod 0o45.
-  // The m-sequence is fixed; the BCH division and sync validation are serial
-  // setup work rather than a deep combinational path on cfg_load.
-  function [30:0] fixed_mseq;
-    input unused;
-    reg [4:0] r;
-    integer n;
-    begin
-      r = 5'b11111;
-      for (n = 0; n < 31; n = n + 1) begin
-        fixed_mseq[n] = r[4];
-        r = {r[3:0], r[1] ^ r[4]};
-      end
-    end
-  endfunction
-  localparam [30:0] MSEQ = fixed_mseq(1'b0);
-  localparam [1:0] CFG_IDLE = 0, CFG_BCH = 1, CFG_PACK = 2, CFG_CHECK = 3;
-  reg [1:0] cfg_state;
-  reg [4:0] bch_remainder;
-  reg [25:0] information;
-  wire bch_feedback = information[25] ^ bch_remainder[4];
-  reg [4:0] cfg_index;
-  reg [2:0] run_length;
-  reg previous_bit, pattern_bad;
-  reg [5:0] transitions;
-  wire scan_bit = sync_word[cfg_index];
-  wire run_bad = cfg_index != 0 && scan_bit == previous_bit && run_length >= 6;
-  wire [5:0] next_transitions = transitions +
-        ((cfg_index != 0 && scan_bit != previous_bit) ? 6'd1 : 6'd0);
-  assign cfg_busy = cfg_state != CFG_IDLE && !control;
-
-  always @(posedge clk) begin
-    if (rst) cfg_reject_count <= 0;
-    else if (cfg_reject && cfg_reject_count != 32'hffffffff)
-      cfg_reject_count <= cfg_reject_count + 1'b1;
-    if (rst || cancel) begin
-      active <= 0;
-      seed <= 0;
-      connect_mode <= 0;
-      wide_symbols <= 0;
-      access_at_16 <= 0;
-      crc32_mode <= 0;
-      sync_word <= 0;
-      crc_init <= 0;
-      cfg_reject <= 0;
-      cfg_error <= 0;
-      cfg_state <= CFG_IDLE;
-      bch_remainder <= 0;
-      information <= 0;
-      cfg_index <= 0;
-      run_length <= 0;
-      previous_bit <= 0;
-      pattern_bad <= 0;
-      transitions <= 0;
-    end else begin
-      cfg_reject <= 0;
-      if (cfg_load) begin
-        // A new load aborts every previous context, including setup.
-        active <= 0;
-        seed <= cfg_seed;
-        connect_mode <= cfg_connect;
-        crc32_mode <= cfg_crc32;
-        crc_init <= cfg_crc32 ? cfg_crc_init : {8'd0, cfg_crc_init[23:0]};
-        cfg_error <= 0;
-        cfg_state <= CFG_IDLE;
-        wide_symbols <= MULTIRATE && cfg_rate == 1;
-        access_at_16 <= MULTIRATE && cfg_rate == 3;
-        if (MULTIRATE && (cfg_factory || (cfg_rate == 3 && cfg_crc32) || (SINGLE_TRACK && cfg_rate != 0))) begin
-          cfg_error  <= 3'd4;
-          cfg_reject <= 1;
-        end else if (!cfg_connect) begin
-          if (cfg_lid != 24'hffffff || cfg_crc32 || cfg_crc_init != 32'h00555555) begin
-            cfg_error  <= 3'd1;  // contradictory broadcast context
-            cfg_reject <= 1;
-          end else begin
-            sync_word <= 32'h5a2bda62;
-            active <= 1;
-          end
-        end else if (cfg_lid == 24'hffffff) begin
-          cfg_error  <= 3'd2;  // connection sync cannot be broadcast sync
-          cfg_reject <= 1;
-        end else begin
-          information <= {cfg_lid, 2'b01};
-          bch_remainder <= 0;
-          cfg_index <= 0;
-          cfg_state <= CFG_BCH;
-        end
-      end else
-        case (cfg_state)
-          CFG_BCH: begin
-            // Feed MSB first modulo x^5 + x^2 + 1. After 26 rotations
-            // information is back in its original order for CFG_PACK.
-            information   <= {information[24:0], information[25]};
-            bch_remainder <= {bch_remainder[3:0], 1'b0} ^ ({5{bch_feedback}} & 5'h05);
-            if (cfg_index == 25) cfg_state <= CFG_PACK;
-            else cfg_index <= cfg_index + 1'b1;
-          end
-          CFG_PACK: begin
-            sync_word <= {1'b0, ({bch_remainder, information} ^ MSEQ)};
-            cfg_index <= 0;
-            run_length <= 0;
-            previous_bit <= 0;
-            pattern_bad <= 0;
-            transitions <= 0;
-            cfg_state <= CFG_CHECK;
-          end
-          CFG_CHECK: begin
-            previous_bit <= scan_bit;
-            transitions  <= next_transitions;
-            pattern_bad  <= pattern_bad || run_bad;
-            if (cfg_index == 0 || scan_bit != previous_bit) run_length <= 1;
-            else if (run_length < 7) run_length <= run_length + 1'b1;
-            if (cfg_index == 31) begin
-              cfg_state <= CFG_IDLE;
-              if (pattern_bad || run_bad || next_transitions >= 26) begin
-                cfg_reject <= 1;
-                cfg_error  <= 3'd3;  // forbidden run or transition count
-              end else active <= 1;
-            end else cfg_index <= cfg_index + 1'b1;
-          end
-          default: cfg_state <= CFG_IDLE;
-        endcase
-    end
-  end
 
   always @(posedge clk) begin
     if (rst) begin
@@ -832,22 +584,11 @@ module sle_phy_frame_rx #(
       if ((|overflow) && overflow_count != 32'hffffffff) overflow_count <= overflow_count + 1'b1;
       if (gap && gap_count != 32'hffffffff) gap_count <= gap_count + 1'b1;
     end
-    if (rst || cancel) begin
+    if (control) begin
       have_sample <= 0;
       expected_sample <= 1;
       sample_wrap <= 0;
       segment <= 0;
-      selected_valid <= 0;
-      selected <= 0;
-      read_selected <= 0;
-    end else if (cfg_load) begin
-      have_sample <= 0;
-      expected_sample <= 1;
-      sample_wrap <= 0;
-      segment <= 0;
-      selected_valid <= 0;
-      selected <= 0;
-      read_selected <= 0;
     end else begin
       if (take) begin
         expected_sample <= s_sample + 64'd1;
@@ -855,18 +596,8 @@ module sle_phy_frame_rx #(
         have_sample <= 1;
       end
       if (gap) segment <= segment + 64'd1;
-      if (frame_valid) read_selected <= selected;
-      if (release_lanes) begin
-        selected_valid <= 0;
-        selected <= 0;
-        read_selected <= 0;
-      end else if (selected_valid) begin
-        if (frame_ready || (!choice_live && !(FRAME_LEASE && payload_hold[selected])))
-          selected_valid <= 0;
-      end else if (RX_RESERVATIONS ? winner_pending : pair_pending) begin
-        selected <= choice;
-        selected_valid <= choice_live && (!REPLY_ADMISSION || group_closed[choice]);
-      end
     end
+    if (clear) read_selected <= 0;
+    else if (frame_valid) read_selected <= selected;
   end
 endmodule
