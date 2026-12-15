@@ -46,7 +46,7 @@
  *    does not say).
  *  - A second sender acknowledges disconnect in this event; a first sender
  *    stops immediately. Deferred final ACK is not implemented (policy).
- * docs/research/sle-link-model-2026-09-26.md has the full derivation.
+ * See verification/software/sle-stack/ll/test_sle_link.c for event traces.
  */
 #ifndef SLE_LINK_H
 #define SLE_LINK_H
@@ -67,8 +67,8 @@ extern "C" {
 #define SLE_LINK_QUEUE_MAX 1024
 #define SLE_LINK_CTRL_MAX 30 /* largest control PDU built here: 3 + 27 */
 #define SLE_LINK_CQ_MAX 32   /* link-generated control PDUs waiting */
-/* Part F 6.2.18/6.3.2.1 requires >= 1 group; WS63 capability study
- * 3-connection-control.md recommends >= 6. One event per group here. */
+/* Part F 6.2.18/6.3.2.1 requires >= 1 group. For WS63 interoperability
+ * we use six groups, with one event per group. */
 #define SLE_PARAM_INSTANT_GROUPS 6
 
 enum {
@@ -122,7 +122,7 @@ typedef struct {
 
 /* ---- Control-plane codecs (2 B type LE, 1 B length, data) ----
  * 0x003A: Table 75 lists fields totalling 136 bits (17 B) but states 120 bits
- * (15 B). Keep the 17-byte WS63-compatible field list (part-G-ch6.3a.md).
+ * (15 B). Keep the 17-byte WS63-compatible field list (GB/T 46803.2 §6.3).
  * 0x0020/0x0021 share sle_param_req_t (Tables 77-80), all fields LE. */
 typedef struct {
     uint32_t ref_slot; /* 32-bit field, 30-bit value */

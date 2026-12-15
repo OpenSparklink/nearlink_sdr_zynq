@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Frame type 1: A1 or A2. No preamble, MIC calculation or modulation.
 // Empty A2 (info[2]=1, length 0) is sync+header+CRC12 with no data part or
-// body CRC: theoretically conformant inference (D-A2-CRC,
-// knowledge/design/architecture.md), not A2-specific text.
+// body CRC. This is a project inference, see
+// verification/fpga/phy/tx_chain/CONTRACT.md#L177-L178.
 // GB/T46803.1-2025 6.1.3.1 pp5-6 (BCH), 6.3.1.2/.3 pp11-12 (headers),
 // 6.7.1 pp47-48 (CRC), 6.7.4 p51 (whitening); G2 Table6 pp13-14
 // explicitly selects per-direction CRC24/CRC32 and init widths.

@@ -11,16 +11,7 @@ use sle_crypto::{pl_terminal_abi as a, runtime_abi as os};
 pub(super) const ROLLING_SKIP_READBACK: i32 = 2;
 
 unsafe fn bounded(s: *const c_char, low: i32, high: i32) -> Option<i32> {
-    unsafe {
-        let mut end = ptr::null_mut();
-        *os::__errno_location() = 0;
-        let n = os::strtoll(s, &mut end, 10);
-        (*os::__errno_location() == 0
-            && end.cast_const() != s
-            && *end == 0
-            && (i64::from(low)..=i64::from(high)).contains(&n))
-        .then_some(n as i32)
-    }
+    unsafe { crate::pl_node::bounded(s, 10, low, high) }
 }
 
 pub(super) unsafe fn address(s: *const c_char, out: &mut [u8; 6]) -> Option<()> {
@@ -58,23 +49,8 @@ fn boolean(s: &CStr) -> Option<i32> {
 pub(super) unsafe fn parse(argv: &[*const c_char], mirror: bool) -> Option<a::pl_t_options> {
     unsafe {
         let mut opt = a::pl_t_options {
-            local: [0xc2, 0x53, 0x4c, 0x45, 0, 0x20],
             observe_event: -1,
-            seconds: 60,
-            connect_seconds: 30,
-            hold_seconds: 6,
-            tx_lead_us: 400,
-            rx_gain_db: 20,
-            access_response_us: a::T_RSP_US as i32,
-            tx_gain: c"-10".as_ptr(),
-            prepare_us: 1000,
-            fire_us: 400,
-            guard_us: 100,
-            recover_us: 4500,
-            diag_events: -1,
-            cpu: 1,
-            fifo_prio: 80,
-            ..Default::default()
+            ..crate::pl_node::TERMINAL_DEFAULTS
         };
         let mut skip_readback = false;
         let mut explicit_rate = false;

@@ -42,33 +42,6 @@ module tb_rx_queue_control #(
       .RX_LMAC(1),
       .RX_RESERVATIONS(1)
   ) dut (
-      .s_axi_aclk(cpuclk),
-      .s_axi_aresetn(psresetn),
-      .s_axi_awaddr(awaddr),
-      .s_axi_awvalid(awvalid),
-      .s_axi_awready(awready),
-      .s_axi_wdata(wdata),
-      .s_axi_wstrb(wstrb),
-      .s_axi_wvalid(wvalid),
-      .s_axi_wready(wready),
-      .s_axi_bresp(bresp),
-      .s_axi_bvalid(bvalid),
-      .s_axi_bready(bready),
-      .s_axi_araddr(araddr),
-      .s_axi_arvalid(arvalid),
-      .s_axi_arready(arready),
-      .s_axi_rdata(rdata),
-      .s_axi_rresp(rresp),
-      .s_axi_rvalid(rvalid),
-      .s_axi_rready(rready),
-      .l_clk(lclk),
-      .raw_adc_reset(raw_reset),
-      .actual_enable_mask(mask),
-      .fir_active(fir),
-      .valid_i(vi),
-      .valid_q(vq),
-      .data_i(di),
-      .data_q(dq),
       .rx_slot_request_cpu(slot_request),
       .rx_slot_op_cpu(slot_op),
       .rx_slot_index_cpu(slot_index),
@@ -116,115 +89,14 @@ module tb_rx_queue_control #(
       .rx_observation1_src(observation1),
       .rx_freeze_src(1'b0),
       .rx_freeze_keep_window_src(1'b0),
-      .rx_diag_hold_src(1'b0)
+      .rx_diag_hold_src(1'b0),
+      `include "rx_tb_ports.svh"
   );
-  integer input_fd, got, ii, qq;
-  reg feed = 0;
-  string input_name;
-  always @(negedge lclk) begin
-    phase = ~phase;
-    vi = phase;
-    vq = phase;
-    if (phase) begin
-      if (feed) begin
-        got = $fscanf(input_fd, "%d %d\n", ii, qq);
-        if (got == 2) begin
-          di = ii;
-          dq = qq;
-        end else begin
-          if (got != -1) $fatal(1, "bad IQ input");
-          feed = 0;
-          di   = 0;
-          dq   = 0;
-        end
-      end else begin
-        di = 0;
-        dq = 0;
-      end
-    end
-  end
-  integer seq = 0, checks = 0, cycles = 0, n;
-  reg [31:0] value, ack;
+  `include "axi_tb_tasks.svh"
   always @(posedge cpuclk) begin
     cycles <= cycles + 1;
     if (cycles > 14000000) $fatal(1, "bounded timeout");
   end
-  task check(input bit okay, input string why);
-    begin
-      checks = checks + 1;
-      if (okay !== 1'b1) $fatal(1, "%s", why);
-    end
-  endtask
-  task wr(input [11:0] addr, input [31:0] data, input [1:0] expected);
-    begin
-      @(negedge cpuclk);
-      awaddr  = addr;
-      wdata   = data;
-      awvalid = 1;
-      wvalid  = 0;
-      bready  = 0;
-      do @(posedge cpuclk); while (!awready);
-      @(negedge cpuclk);
-      awvalid = 0;
-      wvalid  = 1;
-      do @(posedge cpuclk); while (!wready);
-      @(negedge cpuclk);
-      wvalid = 0;
-      while (!bvalid) @(negedge cpuclk);
-      check(bresp == expected, "write response");
-      bready = 1;
-      @(negedge cpuclk);
-      bready = 0;
-    end
-  endtask
-  task rd(input [11:0] addr, output [31:0] data, input [1:0] expected = 0);
-    begin
-      @(negedge cpuclk);
-      araddr  = addr;
-      arvalid = 1;
-      rready  = 0;
-      do @(posedge cpuclk); while (!arready);
-      @(negedge cpuclk);
-      arvalid = 0;
-      while (!rvalid) @(negedge cpuclk);
-      check(rresp == expected, $sformatf("read response at %03x", addr));
-      data = rdata;
-      repeat (2) begin
-        @(negedge cpuclk);
-        check(rvalid && rdata == data && rresp == expected, "held read response");
-      end
-      rready = 1;
-      @(negedge cpuclk);
-      rready = 0;
-    end
-  endtask
-  task cmd(input integer op, input integer result);
-    begin
-      seq = seq + 1;
-      wr(12'h010, (seq << 8) | op, 0);
-      if (op == 1 || op == 2 || op == 3)
-        check(!dut.owner_epoch_valid_cpu, "ownership-changing command revokes TX while pending");
-      value = 1;
-      n = 0;
-      while (value[0] && n < 30000) begin
-        rd(8, value);
-        n = n + 1;
-      end
-      check(!value[0], "command completed");
-      rd(12, ack);
-      check(ack == ((seq << 8) | result), "matching ACK/result");
-    end
-  endtask
-  task waveform;
-    begin
-      input_fd = $fopen(input_name, "r");
-      if (!input_fd) $fatal(1, "open IQ");
-      feed = 1;
-      while (feed) @(negedge cpuclk);
-      $fclose(input_fd);
-      repeat (30) @(negedge lclk);
-    end
-  endtask
   integer writes = 0;
   reg [767:0] frozen_header;
   reg freeze_window = 0;
@@ -293,7 +165,7 @@ module tb_rx_queue_control #(
       $display("SEND_RX_QUEUE_CONTROL id=%0d epoch=%0d cycles=%0d", ident, epoch, cycles);
       $fflush();
       input_name = $sformatf("%s/iq-%0d.txt", vector_dir, ident);
-      waveform();
+      waveform(30);
       // Only a bounded test wait. This is not a new production service bound.
       repeat (4300) @(negedge lclk);
       // The feeder changes vi/vq on this edge. Allow the real cadence checker

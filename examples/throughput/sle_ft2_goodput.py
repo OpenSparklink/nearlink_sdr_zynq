@@ -14,11 +14,11 @@ from threading import Thread
 import time
 
 
-def group(index, payload):
+def group(index, payload, *, seed='ft2'):
     """Three notifications. The negotiated 1524 B includes LL, DTAP/SSAP and MIC."""
     if payload not in (1440, 1470, 1472):
         raise ValueError('use 1440, 1470 or 1472 net bytes per group')
-    block = hashlib.shake_256(f'ft2-{index}'.encode()).digest(payload)
+    block = hashlib.shake_256(f'{seed}-{index}'.encode()).digest(payload)
     return tuple(
         struct.pack('<I', index * 3 + i) + block[i * payload // 3 : (i + 1) * payload // 3]
         for i in range(3)
@@ -34,7 +34,7 @@ def latency_summary(delays):
     }
 
 
-def measure(tx, notifications, *, groups=12000, window=18, payload=1440, timeout=2):
+def measure(tx, notifications, *, groups=12000, window=18, payload=1440, timeout=2, seed='ft2'):
     """Call after FT2_TX_READY. The peer reader queues (monotonic time, TERM RX hex).
 
     Use an unbuffered binary writer and a buffered line reader on the peer.
@@ -55,7 +55,7 @@ def measure(tx, notifications, *, groups=12000, window=18, payload=1440, timeout
     start = None
     for received in range(groups):
         while sent < groups and len(expected) < window:
-            records = group(sent, payload)
+            records = group(sent, payload, seed=seed)
             packet = b''.join(struct.pack('<H', len(m)) + m for m in records)
             issued = time.monotonic()
             if start is None:

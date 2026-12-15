@@ -101,6 +101,57 @@ fn map(r: &a::sle_radio_pl_io, cal: &a::radio_cal, stamp: i64) -> (u8, u8, i64) 
 }
 
 type Record<P> = unsafe extern "C" fn(*mut P, *const c_char, *const c_char, ...);
+
+pub(super) unsafe fn recover_and_record<P>(
+    record: Record<P>,
+    p: *mut P,
+    radio: *mut a::sle_radio_pl_io,
+) -> i32 {
+    unsafe {
+        let mut rec = a::sle_pl_io_retained_recovery::default();
+        let err = crate::pl_recovery::sle_radio_pl_io_retained_recover(radio, &mut rec);
+        let why = if !rec.reason.is_null() {
+            rec.reason
+        } else if rec.retained != 0 {
+            c"recovered".as_ptr()
+        } else {
+            c"ordinary_open".as_ptr()
+        };
+        record(p,c"retained_recovery".as_ptr(),c",\"retained\":%d,\"session\":%llu,\"epoch\":%llu,\"profile_gen\":%u,\"command_high\":%llu,\"results\":%u,\"frames\":%u,\"unknown\":%u,\"end\":%d,\"error\":%d,\"reason\":\"%s\"".as_ptr(),rec.retained,rec.session,rec.epoch,rec.profile_gen,rec.command,rec.results,rec.frames,rec.unknown,rec.end,err,why);
+        err
+    }
+}
+
+// Bindgen emits distinct event types. Access fields by name without assuming a common layout.
+macro_rules! cal_guard {
+    ($p:ident, $now:ident, $origin:ident, $end:ident, $ttl:expr, $record:ident) => {{
+        if $crate::pl_retained::sle_pl_io_retained_cal_interval(
+            (&raw const (*$p).cal).cast(),
+            $now,
+            $origin,
+            $end,
+            $ttl,
+        ) != 0
+        {
+            1
+        } else {
+            let mut scratch = Default::default();
+            let e = (*$p).active.as_mut().unwrap_or(&mut scratch);
+            e.cal_rejected = 1;
+            e.cal_start = (*$p).cal.last_sample;
+            e.cal_end = (*$p).cal.last_sample.checked_add($ttl).unwrap_or(-1);
+            e.cal_origin = $origin;
+            e.cal_event_end = $end;
+            e.cal_now = $now;
+            if (*$p).quiet == 0 {
+                $record($p, e);
+            }
+            0
+        }
+    }};
+}
+pub(super) use cal_guard;
+
 pub(super) unsafe fn record_result<P>(
     record: Record<P>,
     p: *mut P,

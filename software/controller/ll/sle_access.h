@@ -11,9 +11,9 @@
  * Bit packing: LSB-first, continuous across bytes; multi-byte fields are
  * little-endian. MAC-layer identities are 6 bytes in air order, which equals
  * the SDK/API print order (ee:ef:33:9b:8d:5c is sent as ee ef 33 9b 8d 5c).
- * Validated field-by-field against the attempt-8 WS63 recording; see
- * docs/research/sle-access-framing-2026-09-26.md for which fields are only
- * standard-derived.
+ * For fields checked against the WS63 recording, see
+ * verification/software/sle-stack/ll/test_sle_access.c.
+ * Other field layouts follow GB/T 46803.2-2025 6.1.4.
  *
  * No dynamic allocation. All functions are reentrant.
  */

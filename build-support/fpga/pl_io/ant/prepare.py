@@ -3,20 +3,16 @@
 """Prepare a disposable ant-only source tree; intentionally cannot build a bitstream."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import shutil
 import board
+from board import sha
 
 ROOT = Path(__file__).resolve().parents[4]
 BASE = ROOT / 'dependencies/sources/hdl-fixed-1978df29-v038/hdl-ant-derived'
 ANT = ROOT / 'platforms/e310/fpga/ant'
 PRODUCTION_GUARD = 'error "PL_IO production preparation requires candidate integration"'
-
-
-def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def replace_once(text, old, new):

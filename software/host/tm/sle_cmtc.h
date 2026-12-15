@@ -5,7 +5,7 @@
  * on every new link, in both roles; 1.10.102 does not. Only that exact
  * unfragmented request is admitted before encryption; everything else in
  * plaintext DATA remains rejected by the pair state machines.
- * Evidence: docs/experiments/cmtc-capability-2026-09-28.md
+ * Codec checks: verification/software/sle-stack/staging/test_terminal_protocol.c
  *
  * GB/T 48336.301 8.2 and 8.5.2: the TCID is one byte. The byte after it is
  * the frame type and flags, 0 for a basic frame, so SLE_CMTC_TCID >> 8 is

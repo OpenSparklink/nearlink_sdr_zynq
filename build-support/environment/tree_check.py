@@ -84,7 +84,7 @@ def check_links():
                 report('FAIL', f'link {doc}: {url}')
 
 
-def check_tracked_files():
+def check_tracked_files(*, allowed_logs=None):
     for name in git('ls-files'):
         path = ROOT / name
         if not path.exists() and not path.is_symlink():
@@ -92,7 +92,7 @@ def check_tracked_files():
         suffix = Path(name).suffix.lower()
         if suffix in RAW_TYPES:
             report('FAIL', f'tracked build/raw file: {name}')
-        if suffix in LOG_TYPES:
+        if suffix in LOG_TYPES and not (allowed_logs and name.startswith(allowed_logs)):
             report('FAIL', f'tracked log file: {name}')
         if path.is_file() and not path.is_symlink():
             size = path.stat().st_size
@@ -104,8 +104,12 @@ def check_tracked_files():
                 )
 
 
-def main():
-    for check in (check_links, check_tracked_files):
+def main(*, extra_checks=(), allowed_logs=None):
+    global failures, warnings
+    failures = warnings = 0
+    check_links()
+    check_tracked_files(allowed_logs=allowed_logs)
+    for check in extra_checks:
         check()
     print(f'tree-check: {failures} FAIL, {warnings} WARN')
     return 1 if failures else 0

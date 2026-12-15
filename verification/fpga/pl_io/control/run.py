@@ -17,7 +17,8 @@ import shutil
 HERE = Path(__file__).resolve().parent
 FPGA = HERE.parents[1]
 sys.path.insert(0, str(FPGA))
-from sim_runner import CONTROL, RTL, Runner, aes8_sources, hashes, workspace
+import frame_helpers
+from sim_runner import RX_HEADERS, CONTROL, RTL, Runner, aes8_sources, hashes, workspace
 
 SEC = FPGA / 'phy/sec_subsystem'
 
@@ -38,7 +39,13 @@ def control_check(sim):
     image = sim.compile('tb_epoch_observer', [HERE / 'tb_epoch_observer.sv', observer])
     sim.simulate(image, marker='PASS_EPOCH_OBSERVER')
     sources = [CONTROL / 'sle_pl_io_rx_control.v', observer, *(RTL / name for name in PHY)]
-    inputs = [*sources, *sorted(HERE.glob('*.sv')), Path(__file__).resolve()]
+    inputs = [
+        *sources,
+        *RX_HEADERS,
+        Path(frame_helpers.__file__),
+        *sorted(HERE.glob('*.sv')),
+        Path(__file__).resolve(),
+    ]
     before = hashes(inputs)
     image = sim.compile('tb_control', [HERE / 'tb_control.sv', *sources])
     text = sim.simulate(image)
@@ -54,23 +61,6 @@ def control_check(sim):
 
 
 def fullpayload_vectors(out):
-    # Integer polynomial division is independent of the RTL CRC recurrence.
-    def rem(n, p):
-        while n.bit_length() >= p.bit_length():
-            n ^= p << (n.bit_length() - p.bit_length())
-        return n
-
-    def low(n, w):
-        return [(n >> j) & 1 for j in range(w)]
-
-    def crc(bits, w, p, initial):
-        message = 0
-        for b in bits:
-            message = (message << 1) | b
-        return low(
-            rem(((initial & ((1 << w) - 1)) << len(bits)) ^ (message << w), (1 << w) | p), w
-        )[::-1]
-
     cases = [
         (1, 0, 255, None),
         (1, 0, 256, None),
@@ -85,33 +75,8 @@ def fullpayload_vectors(out):
     ]
     samples = 0
     for k, (conn, wide, length, corrupt) in enumerate(cases):
-        if conn:
-            a = (0x66A275 << 2) | 1
-            code = a | (rem(a << 5, 0x25) << 26)
-            r = 31
-            sync = 0
-            for j in range(31):
-                sync |= (((code >> j) & 1) ^ ((r >> 4) & 1)) << j
-                r = ((r << 1) & 31) | (((r >> 1) ^ (r >> 4)) & 1)
-        else:
-            sync = 0x5A2BDA62
-        info = (length << 9) | 0x6A if conn else (length << 12) | 3
-        header = low(info, 20)
-        payload = [
-            b for j in range(length) for b in low(((73 * j) ^ (j >> 3) ^ (j >> 8) ^ 0x5A) & 255, 8)
-        ]
-        width = 32 if wide else 24
-        plain = (
-            header
-            + crc(header, 12, 0x80F, sync & 0xFFF)
-            + payload
-            + crc(payload, width, 0x04C11DB7 if wide else 0x65B, 0xA1551234 if conn else 0x555555)
-        )
-        bits = low(sync, 32)
-        r = 77
-        for b in plain:
-            bits.append(b ^ ((r >> 6) & 1))
-            r = ((r << 1) & 127) ^ (0x11 if r & 64 else 0)
+        payload = bytes(((73 * j) ^ (j >> 3) ^ (j >> 8) ^ 0x5A) & 255 for j in range(length))
+        bits = frame_helpers.frame_bits(payload, conn, wide=wide)
         if corrupt:
             bits[52 if corrupt == 'header' else len(bits) - 1] ^= 1
         # Prime the actual discriminator, then four continuous IQ samples per bit.
@@ -142,7 +107,9 @@ def fullpayload_vectors(out):
 
 def payload_check(sim, sources):
     fullpayload_vectors(sim.out)
-    image = sim.compile('tb_transport_payload', [HERE / 'tb_io_transport.sv', *sources])
+    image = sim.compile(
+        'tb_transport_payload', [HERE / 'tb_io_transport.sv', *sources], headers=RX_HEADERS
+    )
     text = sim.simulate(image, '+DIR=.', marker='PASS_FULLPAYLOAD')
     marker = re.findall(
         r'^PASS_FULLPAYLOAD checks=(\d+) cycles=(\d+) windows=(\d+) pops=(\d+)$', text, re.M
@@ -242,7 +209,7 @@ def long_tx(sim, library, aes, lengths):
         library / 'util_cdc/sync_gray.v',
         *aes,
     )
-    invoke('xvlog', '-sv', HERE / 'axi3_dma_memory.sv', HERE / 'tb_io_transport.sv')
+    invoke('xvlog', '-sv', '-i', FPGA, HERE / 'axi3_dma_memory.sv', HERE / 'tb_io_transport.sv')
     for length in lengths:
         params = [
             'SECURE=1',
@@ -341,7 +308,11 @@ def transport(sim, args):
         if args.with_ft2_link:
             params.update(FT2_LINK=1, FT2_PEER=0)
         return sim.compile(
-            'tb_io_transport', sources, flags=flags, parameters=dict(DMA=1, SECURE=1, **params)
+            'tb_io_transport',
+            sources,
+            headers=RX_HEADERS,
+            flags=flags,
+            parameters=dict(DMA=1, SECURE=1, **params),
         )
 
     def run(image, *opts):

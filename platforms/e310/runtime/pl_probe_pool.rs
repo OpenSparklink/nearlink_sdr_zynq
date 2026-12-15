@@ -3,12 +3,10 @@
 //! Two-bank RX ownership checks with a single externally supplied capacity drop.
 use crate::{
     pl_objects::sle_io_context,
-    pl_probe_objects::{
-        Frame, fetch, legacy_excluded, result_ref, stable, stop_close, stop_ref, wait_event,
-    },
+    pl_probe_objects::{Frame, fetch, legacy_excluded, stable, stop_close, stop_ref},
     pl_probe_recovery::{recovery_fail, recovery_stop},
-    pl_probe_rx::{rx_pool_status, rx_probe_event, rx_probe_result},
-    pl_probe_stimulus::{PROTO, errno, open, probe_payload, probe_start},
+    pl_probe_rx::{rx_pool_status, rx_probe_event},
+    pl_probe_stimulus::{PROTO, open_probe, probe_backend, probe_payload, wait_and_ack_event},
     pl_receipts::{
         sle_io_retained_dispose, sle_io_retained_frame_valid, sle_io_retained_result_valid,
     },
@@ -21,32 +19,18 @@ use sle_crypto::{pl_abi as a, runtime_abi as os};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rx_pool_check(path: *const c_char, frames_only: bool) -> i32 {
     unsafe {
-        let mut b = a::sle_io_backend {
-            selected: 1,
-            event_selected: 1,
-            retained: 1,
-            ..Default::default()
+        let (fd, mut context) = match open_probe(path, c"pool_start") {
+            Ok(pair) => pair,
+            Err(e) => return e,
         };
-        let mut context = a::pl_io_phy_tx_load {
-            flags: a::PL_IO_PHY_TX_CONNECT,
-            lid: 0x66a275,
-            crc_init: 0x123456,
-            ..Default::default()
-        };
-        let fd = open(path);
-        if fd < 0 {
-            return -errno();
-        }
-        let mut e = probe_start(fd, &raw mut context.epoch);
+        let mut b = probe_backend();
         let mut before = a::slio_rx_status::default();
         let mut after = a::slio_rx_status::default();
         let mut retained = a::slio_rx_status::default();
         context.job = 1;
         context.seed = 77;
         context.rawinfo = 4; // Sealed empty A2, no PREPARE/FIRE.
-        if e == 0 {
-            e = sle_io_context(fd, &mut b, &context);
-        }
+        let mut e = sle_io_context(fd, &mut b, &context);
         if e == 0 {
             e = rx_pool_status(fd, &mut b, &mut before);
         }
@@ -56,25 +40,16 @@ pub unsafe extern "C" fn rx_pool_check(path: *const c_char, frames_only: bool) -
         if e != 0 {
             return recovery_fail(fd, c"pool_start".as_ptr(), e);
         }
-        e = wait_event(fd, &mut b, 4_000_000_000);
-        if e != 0 || b.terminal.status != a::SLIO_OK || b.terminal.reason != 0 {
-            return recovery_fail(fd, c"pool_wait".as_ptr(), if e != 0 { e } else { PROTO });
+        if let Err(e) = wait_and_ack_event(
+            fd,
+            &mut b,
+            4_000_000_000,
+            [c"pool_wait", c"pool_event", c"pool_observe"],
+        ) {
+            return e;
         }
-        let mut event = a::slio_result::default();
         let mut results = [a::slio_result::default(); 2];
-        e = rx_probe_result(fd, &mut b, &mut event);
-        if e < 0
-            || sle_io_retained_result_valid(&b, &event, e as u32) == 0
-            || u16::from_le(event.result_kind) != a::SLIO_RESULT_EVENT as u16
-            || event.status != 0
-            || event.reason != 0
-        {
-            return recovery_fail(fd, c"pool_event".as_ptr(), if e < 0 { e } else { PROTO });
-        }
-        e = sle_io_retained_dispose(fd, &mut b, a::SLIO_ACK_RESULT, result_ref(event.result_id));
-        if e == 0 {
-            e = rx_pool_status(fd, &mut b, &mut after);
-        }
+        e = rx_pool_status(fd, &mut b, &mut after);
         if e != 0 {
             return recovery_fail(fd, c"pool_observe".as_ptr(), e);
         }

@@ -17,10 +17,7 @@ import vivado_local
 
 sys.path.insert(0, str(ROOT / 'build-support/fpga/pl_io/ant'))
 import board
-
-
-def sha(p):
-    return hashlib.sha256(p.read_bytes()).hexdigest()
+from board import sha
 
 
 def checked_prepared_identity(root):

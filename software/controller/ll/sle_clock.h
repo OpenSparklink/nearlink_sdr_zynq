@@ -7,8 +7,8 @@
  * SLE_PREAMBLE_NS earlier. All attempt-8 frames use the same preamble, so
  * sync-to-sync equals frame-start-to-frame-start.
  *
- * Validated on data/runs/local-connect-attempt8-20260926/e310 (see
- * docs/research/sle-access-framing-2026-09-26.md):
+ * WS63 attempt-8 timing (offset checks in
+ * verification/software/sle-stack/ll/test_sle_access.c):
  *  - request at aux + 2500 us (WS63 client: 2497.2 us; server response at
  *    aux + 6250.2 us);
  *  - event 0 at request + start_offset_us (9534 us, recorded 9534.2 us);

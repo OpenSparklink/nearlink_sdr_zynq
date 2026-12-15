@@ -11,8 +11,8 @@
  *
  * Field layouts are taken from the ASCII diagrams and struct/macro
  * definitions in two independently-shipped, non-identical stacks that both
- * implement the same over-the-air protocol (see review in
- * docs/reviews/oh-ssap-pairing-review.md, sec. 3-4):
+ * implement the same over-the-air protocol. For local codec vectors see
+ * verification/software/sle-stack/host/test_sle_ssap.c.
  *   - OH  = third_party/communication_nearlink_service/services/stack/src/cp/bsl/sle/
  *           servm/ssap/include/inner/ssap_pkt.h (PDU byte/bit layout, opcodes,
  *           error codes) and .../ssap/include/ssap_type.h (UUID/handle
@@ -166,8 +166,8 @@ typedef enum {
  *
  * Byte order of that embedded 16-bit value on the wire: the official WS63
  * sample uses vendor base 37BEA880-FC70-11EA-B720-00000000xxxx with service
- * xxxx=0x2222 and property xxxx=0x2323 (data/notes/
- * official-samples-analysis.md sec.4/5). Both sample values happen to have
+ * xxxx=0x2222 and property xxxx=0x2323 (see the vectors in
+ * verification/software/sle-stack/host/test_sle_ssap.c). Both values have
  * identical high and low bytes (0x22/0x22 and 0x23/0x23), so this sample
  * CANNOT distinguish big- from little-endian placement at offset 14..15 -
  * this is a real ambiguity, not resolved by available evidence.
@@ -184,8 +184,8 @@ typedef enum {
 #define SLE_SSAP_UUID_STD_OFFSET 14
 
 /* Vendor base used by the official sle_uart sample: 37BEA880-FC70-11EA-B720-
- * 00000000xxxx (FACT: docs/research/official-samples-analysis.md sec.4-5,
- * derived from the sample's advertised/queried UUIDs). Bytes 0..13 fixed,
+ * 00000000xxxx (see verification/software/sle-stack/host/test_sle_ssap.c
+ * for the sample UUIDs). Bytes 0..13 fixed,
  * bytes 14..15 carry the "standard" 16-bit id per SLE_SSAP_UUID_STD_BE. */
 extern const uint8_t sle_ssap_vendor_base_uuid[SLE_SSAP_UUID128_LEN];
 
@@ -278,8 +278,8 @@ sle_ssap_exchange_info_parse(const uint8_t *p, size_t n, sle_ssap_exchange_info_
  *   msgCode(1) | ctrl(1) | startHandle(2 LE) | endHandle(2 LE) | uuid[2 or 16]
  * ctrl (LSB-first): findType:3 itemType:2 rspMode:1 resv:2 (FACT for the
  * field set and widths, ssap_pkt.h L261-266; findType=PROPERTY(0b011) in
- * the low 3 bits is corroborated by the official sample's observed request,
- * docs/research/official-samples-analysis.md sec.5).
+ * the low 3 bits is corroborated by the official sample's observed request;
+ * see test_find_structure_req in verification/software/sle-stack/host/test_sle_ssap.c).
  * uuid[] is present (2 bytes if itemType=STANDARD, 16 if CUSTOM) for
  * FIND_STRUCTURE_BY_UUID_REQ (0x06); FIND_STRUCTURE_REQ (0x04) omits it
  * (queries every structure of findType in the handle range) - INFERENCE
@@ -338,7 +338,7 @@ sle_ssap_status_t sle_ssap_find_structure_rsp_parse(uint8_t msg_code,
  *   service declaration: handle(2), category(1), UUID(2/16), count(1), types[N]
  *   property/method/event: handle, category, UUID, operation(4), count, types[N]
  *   service reference: handle, category, UUID, start_handle(2), end_handle(2)
- * Table 31 categories (discovery-service-reading.md §2.3): 0x00/01 primary/
+ * T/XS 20001 Table 31 categories: 0x00/01 primary/
  * secondary service, 0x02 property, 0x03 method, 0x04 event, 0x05 reference;
  * 0x08-0x0D are their custom-UUID counterparts. std_uuid must match category.
  * Unknown categories or UUID-kind mismatches: build returns 0, parse RANGE.

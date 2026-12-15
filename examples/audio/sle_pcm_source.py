@@ -7,6 +7,7 @@ import subprocess as sp
 import sys
 import time
 
+SOURCE = "sle_music"
 GROUP_BYTES = 3 * 120 * 4  # three notifications, 120 S16LE stereo frames each
 
 
@@ -23,7 +24,7 @@ def _ports(direction, prefix):
     return ports
 
 
-def capture(monitor):
+def capture(monitor=SOURCE):
     """Return a pw-cat process linked only to the specified stereo output."""
     node = f"sle-wire-source-{os.getpid()}"
     # pw-cat's default 4096-byte pipe flush releases up to three groups at once.

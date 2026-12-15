@@ -11,16 +11,7 @@ pub(super) fn w1(opt: &a::pl_g_options) -> bool {
     opt.events != 0 && opt.order == 1
 }
 unsafe fn bounded(value: &CStr, min: i32, max: i32) -> Option<i32> {
-    unsafe {
-        *os::__errno_location() = 0;
-        let mut end = ptr::null_mut();
-        let n = os::strtoll(value.as_ptr(), &mut end, 0);
-        (*os::__errno_location() == 0
-            && end.cast_const() != value.as_ptr()
-            && *end == 0
-            && (i64::from(min)..=i64::from(max)).contains(&n))
-        .then_some(n as i32)
-    }
+    unsafe { crate::pl_node::bounded(value.as_ptr(), 0, min, max) }
 }
 fn decimal(s: &[u8], min: i32, max: i32) -> Option<i32> {
     if !s.first()?.is_ascii_digit() {

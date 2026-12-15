@@ -12,6 +12,20 @@ TOP = 'projects/ant/system_top.v'
 XDC = 'projects/ant/system_constr.xdc'
 BASELINE = ROOT / 'platforms/e310/fpga/ant/e310-baseline-sha256.json'
 
+IRQ_ROUTES = {
+    'io_v1': {'ps_index': 13, 'gic_spi': 57, 'trigger': 'level_high'},
+    'control': {'ps_index': 12, 'gic_spi': 56, 'trigger': 'level_high'},
+}
+DMA_CONTRACT = {
+    'port': 'S_AXI_HP1',
+    'protocol': 'AXI3',
+    'data_width': 64,
+    'clock': 'clk_fpga_0',
+    'interconnect': 'direct',
+    'abi': '0x00010000',
+    'ring_bytes': 73728,
+}
+
 # GPIO 8 is CTRL_IN0. AD9361 Fastlock uses CTRL_IN1 through CTRL_IN3.
 FASTLOCK_TOP_EDITS = (
     (

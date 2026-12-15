@@ -2,13 +2,6 @@
 #ifndef PL_IO_RADIO_PLAN_H
 #define PL_IO_RADIO_PLAN_H
 /* Requires the actual UAPI and string/errno definitions from its caller. */
-/* AD9361 instruction W/Rb: bit15=1 writes, bit15=0 reads; one data byte.
- * Keep both PS transfers and PL plans on the same encoding. */
-static inline unsigned pl_io_radio_spi_command(unsigned address, unsigned read)
-{
-	return (read ? 0 : 0x8000) | address;
-}
-
 static inline int pl_io_radio_request_valid(const struct slio_radio *r)
 {
 	struct slio_radio expected = {.size = sizeof(*r), .operation = r->operation};

@@ -50,8 +50,13 @@ static void print_applies(const sle_link_tx_t *tx) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s SCENARIO.txt\n", argv[0]);
+    int want_bits = 0;
+    uint32_t crc_init = 0;
+    if (argc == 4 && !strcmp(argv[2], "--bits")) {
+        want_bits = 1;
+        crc_init = (uint32_t)strtoul(argv[3], NULL, 16);
+    } else if (argc != 2) {
+        fprintf(stderr, "usage: %s SCENARIO.txt [--bits CRC_INIT_HEX]\n", argv[0]);
         return 2;
     }
     FILE *f = fopen(argv[1], "r");
@@ -90,7 +95,7 @@ int main(int argc, char **argv) {
             s.n_used = sle_hop_map_used(map, 10, s.used);
             s.timeout_ms = (uint32_t)strtoul(tok[7], NULL, 10) * 10u;
             s.intra_gap_ns = strtoll(tok[8], NULL, 10) * 1000;
-            sle_link_init(l, SLE_LINK_ROLE_G, &s, 0);
+            sle_link_init(l, SLE_LINK_ROLE_G, &s, crc_init);
             inited = 1;
             continue;
         }
@@ -171,6 +176,16 @@ int main(int argc, char **argv) {
                    tx.len);
             print_hex(tx.data, tx.len);
             putchar('\n');
+            if (want_bits) {
+                static uint8_t bits[SLE_MAX_FRAME_BITS];
+                size_t nb = sle_link_encode(l, &tx, bits, sizeof bits);
+                if (!nb)
+                    goto bad;
+                printf("BITS k=%" PRId64 " ", tx.k);
+                for (size_t i = 0; i < nb; i++)
+                    putchar('0' + bits[i]);
+                putchar('\n');
+            }
         } else if (!strcmp(c, "rx") && nt >= 2) {
             sle_link_rx_t rx;
             sle_link_rx_out_t o;

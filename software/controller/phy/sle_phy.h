@@ -2,7 +2,7 @@
 /* sle_phy.h - portable C99 SLE (星闪) frame-type-1 GFSK bit-layer library.
  *
  * Covers: CRC12/CRC24 (MSB-first shift-register, matching the Python
- * reference scripts/sle_frame_reference.py), 7-bit whitening LFSR,
+ * reference verification/software/sle-stack/tools/sle_frame_reference.py), 7-bit whitening LFSR,
  * broadcast (A1) and connection (A2) control-info parsing, connection
  * sync-word generation from a 24-bit logical link identifier per
  * GB/T 46803.1 6.1.3.1, and full frame encode/decode.

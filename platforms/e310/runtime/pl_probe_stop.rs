@@ -6,7 +6,7 @@ use crate::{
     pl_probe_objects::{fetch, result_ref, stable, stop_close, stop_ref},
     pl_probe_recovery::{recovery_fail, recovery_stop},
     pl_probe_rx::{rx_pool_status, rx_probe_event, rx_probe_result},
-    pl_probe_stimulus::{PROTO, errno, open, probe_start, trigger},
+    pl_probe_stimulus::{PROTO, errno, open_probe, probe_backend, trigger},
     pl_receipts::{sle_io_retained_dispose, sle_io_retained_result_valid},
     pl_retained_frame::same_ref,
     pl_session::sle_io_end,
@@ -33,31 +33,17 @@ fn empty_rx(status: &a::slio_rx_status) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rx_after_freeze(path: *const c_char) -> i32 {
     unsafe {
-        let mut b = a::sle_io_backend {
-            selected: 1,
-            event_selected: 1,
-            retained: 1,
-            ..Default::default()
+        let (fd, context) = match open_probe(path, c"freeze_start") {
+            Ok(pair) => pair,
+            Err(e) => return e,
         };
-        let mut context = a::pl_io_phy_tx_load {
-            flags: a::PL_IO_PHY_TX_CONNECT,
-            lid: 0x66a275,
-            crc_init: 0x123456,
-            ..Default::default()
-        };
-        let fd = open(path);
-        if fd < 0 {
-            return -errno();
-        }
+        let mut b = probe_backend();
         let mut stop = a::slio_stop::default();
         let mut event = a::slio_result::default();
         let mut extra = a::slio_result::default();
         let mut before = a::slio_rx_status::default();
         let mut after = a::slio_rx_status::default();
-        let mut e = probe_start(fd, &raw mut context.epoch);
-        if e == 0 {
-            e = sle_io_context(fd, &mut b, &context);
-        }
+        let mut e = sle_io_context(fd, &mut b, &context);
         if e == 0 {
             e = rx_probe_event(fd, &mut b, 0);
         }

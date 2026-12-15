@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* sle_gfsk.h - GFSK burst modulator for SLE 1 Msym/s frames.
  *
- * C port of the project's own Python reference
- * scripts/sle_waveform_reference.py (gaussian_nrz, frame_iq), whose output was
- * accepted by the WS63 in OBJECTS (docs/experiments/sle-sdr-first-discovery-2026-09-25.md):
+ * Modulation checks use verification/software/sle-stack/phy/test_sle_demod.c.
+ *
  * NRZ symbols repeated sps times, Gaussian taps with sigma =
  * sqrt(ln 2) * sps / (2 pi BT) over +-2 symbols (normalised, "same"
  * convolution), frequency = deviation * filtered NRZ with `lead` and `tail`

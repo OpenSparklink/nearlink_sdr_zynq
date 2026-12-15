@@ -53,23 +53,35 @@ pub unsafe extern "C" fn sle_bits_to_u32_lsb(p: *const u8, n: usize) -> u32 {
 pub unsafe extern "C" fn sle_u32_to_bits_lsb(value: u32, width: u32, out: *mut u8) {
     frame::u32_to_bits(value, unsafe { output(out, width as usize) });
 }
+
+// Byte i and its eight bits start at offsets i and 8*i. When buffers overlap,
+// pack outwards from the crossing point so no write destroys unread input.
+// Expansion uses the reverse order. Stage one byte to avoid aliasing slices.
+fn pack_order(
+    bytes: *const u8,
+    bits: *const u8,
+    n: usize,
+) -> impl DoubleEndedIterator<Item = usize> {
+    let split = (bytes.addr().saturating_sub(bits.addr()) / 7).min(n);
+    (split..n).chain((0..split).rev())
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sle_bytes_to_bits_lsb(bytes: *const u8, n: usize, bits: *mut u8) {
-    for byte in 0..n {
-        for bit in 0..8 {
-            unsafe {
-                bits.add(byte * 8 + bit)
-                    .write((bytes.add(byte).read() >> bit) & 1);
-            }
+    for i in pack_order(bytes, bits, n).rev() {
+        unsafe {
+            let byte = bytes.add(i).read();
+            frame::bytes_to_bits(&[byte], output(bits.add(i * 8), 8));
         }
     }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sle_bits_to_bytes_lsb(bits: *const u8, n: usize, bytes: *mut u8) {
-    for byte in 0..n {
-        let value = frame::bits_to_u32(unsafe { input(bits.add(byte * 8), 8) });
+    for i in pack_order(bytes, bits, n) {
+        let mut byte = [0];
         unsafe {
-            bytes.add(byte).write(value as u8);
+            frame::bits_to_bytes(input(bits.add(i * 8), 8), &mut byte);
+            bytes.add(i).write(byte[0]);
         }
     }
 }

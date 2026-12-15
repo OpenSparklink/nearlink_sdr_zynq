@@ -76,6 +76,7 @@ def encode_frame(
     broadcast_type: int = 0,
     packet_type: int = 0,
     reserved: int = 0,
+    details: bool = False,
 ) -> dict:
     """Build sync, header and payload channel bits with CRC12 and CRC24."""
     if len(payload) > 255:
@@ -92,10 +93,33 @@ def encode_frame(
     plain = header_info + header_crc + payload_bits + payload_crc
     white = whitening_bits(len(plain), seed=white_seed)
     channel = SYNC_BITS + xor_bits(plain, white)
-    return {"channel_bits_from_sync": channel}
+    if not details:
+        return {"channel_bits_from_sync": channel}
+    return {
+        "meta": {
+            "white_seed": white_seed,
+            "payload_length_bytes": len(payload),
+            "broadcast_type": broadcast_type,
+            "packet_type": packet_type,
+            "reserved": reserved,
+            "sync_bits": 32,
+            "header_bits": 32,
+            "payload_bits": len(payload_bits),
+            "payload_crc_bits": 24,
+            "total_bits_from_sync": len(channel),
+        },
+        "sync_bits": SYNC_BITS,
+        "header_info_bits": header_info,
+        "header_crc12_bits": header_crc,
+        "payload_bits_lsb_per_byte": payload_bits,
+        "payload_crc24_bits": payload_crc,
+        "plain_after_sync_bits": plain,
+        "whitening_bits_after_sync": white,
+        "channel_bits_from_sync": channel,
+    }
 
 
-def decode_frame(channel_bits: str, *, white_seed: int = 77) -> dict:
+def decode_frame(channel_bits: str, *, white_seed: int = 77, details: bool = False) -> dict:
     """Return the decoded payload and both CRC results."""
     _check_bits(channel_bits)
     if len(channel_bits) < 32 + 32 + 24:
@@ -118,10 +142,38 @@ def decode_frame(channel_bits: str, *, white_seed: int = 77) -> dict:
     received_crc24 = body[data_length * 8 :]
     expected_crc12 = crc_bits(header_info, width=12, poly=CRC12_POLY, init=CRC12_INIT)
     expected_crc24 = crc_bits(payload_bits, width=24, poly=CRC24_POLY, init=CRC24_INIT)
-    return {
+    result = {
         "payload_hex": bytes_from_lsb_bits(payload_bits).hex(),
         "header_crc12_ok": received_crc12 == expected_crc12,
         "payload_crc24_ok": received_crc24 == expected_crc24,
+    }
+    if not details:
+        return result
+    return {
+        **result,
+        "meta": {
+            "white_seed": white_seed,
+            "payload_length_bytes": data_length,
+            "broadcast_type": lsb_number(header_info[:3]),
+            "packet_type": lsb_number(header_info[3:6]),
+            "reserved": lsb_number(header_info[6:12]),
+            "expected_total_bits_from_sync": needed,
+            "supplied_extra_bits_after_frame": len(channel_bits) - needed,
+        },
+        "sync_bits": sync,
+        "header_channel_bits": raw_header,
+        "header_whitening_bits": header_white,
+        "header_info_bits": header_info,
+        "header_crc12_received_bits": received_crc12,
+        "header_crc12_computed_bits": expected_crc12,
+        "payload_channel_bits": body_raw[: data_length * 8],
+        "payload_crc24_channel_bits": body_raw[data_length * 8 :],
+        "payload_whitening_bits": body_white[: data_length * 8],
+        "payload_crc24_whitening_bits": body_white[data_length * 8 :],
+        "payload_bits_lsb_per_byte": payload_bits,
+        "payload_crc24_received_bits": received_crc24,
+        "payload_crc24_computed_bits": expected_crc24,
+        "frame_bits_from_sync": channel_bits[:needed],
     }
 
 

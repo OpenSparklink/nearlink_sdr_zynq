@@ -173,24 +173,11 @@ if {[llength $pl_io_health_arm_pins] < 1} {error "Health response consumer lacks
 set_max_delay -datapath_only 10.000 -from $pl_io_result_src -to $pl_io_health_arm_pins
 puts "PL_IO_HEALTH_HELD_RESULT sources=$pl_io_result_src targets=$pl_io_health_arm_pins maxdelay_ns=10.000 skew_ns=10.000"
 
-proc pl_io_processing_cells {instance suffix label {replicas 0}} {
-  set selected {}
-  foreach c [get_cells -quiet -hier -filter "NAME =~ ${instance}/*"] {
-    if {[regexp $suffix $c]} {lappend selected $c}
-  }
-  if {![llength $selected]} {error "Missing processing CDC $label in $instance"}
-  if {$replicas} {return [get_cells -include_replicated_objects $selected]}
-  return $selected
-}
 proc pl_io_processing_async_pin {cells pin label} {
   set pins [get_pins -of_objects $cells -filter "REF_PIN_NAME == $pin"]
   if {[llength $pins] != [llength $cells]} {error "Processing CDC $label missing $pin pins"}
   # EXACT enumerated reset/qualification endpoints, never all register CLRs.
   set_false_path -to $pins
-}
-proc pl_io_processing_held {from to} {
-  set_max_delay -datapath_only 10.000 -from $from -to $to
-  set_bus_skew 10.000 -from $from -to $to
 }
 
 foreach instance [get_cells -quiet -hier -filter {REF_NAME == sle_phy_rx_frame_queue || ORIG_REF_NAME == sle_phy_rx_frame_queue || REF_NAME == sle_sec_aes8_cdc || ORIG_REF_NAME == sle_sec_aes8_cdc}] {

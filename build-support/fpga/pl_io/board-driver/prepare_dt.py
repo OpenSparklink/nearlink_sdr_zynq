@@ -7,6 +7,10 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ant'))
+from board import BOARD, DMA_CONTRACT, IRQ_ROUTES, sha
 
 DMA = '/fpga-axi/dma-controller@7c400000'
 ADC = '/fpga-axi/cf-ad9361-lpc@79020000'
@@ -15,25 +19,12 @@ PRODUCTION = '/fpga-axi/sle-rx@43c10000'
 TX = '/fpga-axi/dma-controller@7c420000'
 DDS = '/fpga-axi/cf-ad9361-dds-core-lpc@79024000'
 GIC = '/axi/interrupt-controller@f8f01000'
-IRQ_ROUTES = {
-    'io_v1': {'ps_index': 13, 'gic_spi': 57, 'trigger': 'level_high'},
-    'control': {'ps_index': 12, 'gic_spi': 56, 'trigger': 'level_high'},
-}
-DMA_CONTRACT = {
-    'port': 'S_AXI_HP1',
-    'protocol': 'AXI3',
-    'data_width': 64,
-    'clock': 'clk_fpga_0',
-    'interconnect': 'direct',
-    'abi': '0x00010000',
-    'ring_bytes': 73728,
-}
 
 
 def production_binding(path):
     """Validate the two-window production owner against the integration manifest."""
     manifest = json.loads(path.read_text())
-    if manifest.get('board') != 'e310':
+    if manifest.get('board') != BOARD:
         raise ValueError('expected an e310 integration manifest')
     if manifest.get('transport_revision') != 0x800 or not manifest.get('io_v1'):
         raise ValueError('unsupported IO transport')
@@ -118,7 +109,7 @@ def add_radio_binding(tree, expected, manifest, owner):
         if set(bytes.fromhex(props.get('compatible', '')).split(b'\0'))
         & {b'adi,ad9361', b'adi,ad9364'}
     ]
-    if len(radios) != 1 or manifest.get('board') != 'e310':
+    if len(radios) != 1 or manifest.get('board') != BOARD:
         raise RuntimeError('timed Fastlock requires one existing E310 AD9361 node')
     edits = {
         radios[0]: ('adi,rx-fastlock-pincontrol-enable', 'adi,tx-fastlock-pincontrol-enable'),
@@ -223,7 +214,9 @@ def install_production_owner(tree, expected, manifest):
         )
     if parent is None or parent != expected.get(GIC, {}).get('phandle'):
         raise ValueError('production interrupt parent must be the Zynq GIC')
-    props['interrupts'] = struct.pack('>IIIIII', 0, 57, 4, 0, 56, 4).hex()
+    props['interrupts'] = struct.pack(
+        '>IIIIII', 0, IRQ_ROUTES['io_v1']['gic_spi'], 4, 0, IRQ_ROUTES['control']['gic_spi'], 4
+    ).hex()
     props['interrupt-names'] = b'io\0control\0'.hex()
     props['sle,irq-f2p'] = ''
     if io.get('dma') != DMA_CONTRACT:
@@ -331,7 +324,7 @@ def main():
         'base': str(args.base.resolve()),
         'base_sha256': PROVEN_SHA,
         'candidate': str(candidate.resolve()),
-        'sha256': hashlib.sha256(candidate.read_bytes()).hexdigest(),
+        'sha256': sha(candidate),
         'node_count_before': len(before),
         'node_count_after': len(after),
         'all_non_target_properties_equal': True,
@@ -342,7 +335,7 @@ def main():
     result.update(
         production_rx=True,
         production_tx=True,
-        integration_sha256=hashlib.sha256(args.integration.read_bytes()).hexdigest(),
+        integration_sha256=sha(args.integration),
     )
     (args.out / 'dt-manifest.json').write_text(json.dumps(result, indent=2) + '\n')
     print(candidate)

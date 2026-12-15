@@ -6,30 +6,8 @@ ipx::package_project -root_dir . -vendor sle.org -library user -taxonomy /UserIP
 set cc [ipx::current_core]
 set_property name sle_pl_io_rx_control $cc
 set_property version 1.0 $cc
-ipx::remove_all_bus_interface $cc
-foreach map [ipx::get_memory_maps -of_objects $cc] {
-  ipx::remove_memory_map [get_property NAME $map] $cc
-}
-ipx::infer_bus_interfaces xilinx.com:interface:aximm_rtl:1.0 $cc
-ipx::infer_bus_interface s_axi_aclk xilinx.com:signal:clock_rtl:1.0 $cc
-ipx::infer_bus_interface s_axi_aresetn xilinx.com:signal:reset_rtl:1.0 $cc
-ipx::infer_bus_interface l_clk xilinx.com:signal:clock_rtl:1.0 $cc
-ipx::infer_bus_interface irq xilinx.com:signal:interrupt_rtl:1.0 $cc
-set bus [ipx::get_bus_interfaces S_AXI -of_objects $cc]
-if {[llength $bus] == 0} { set bus [ipx::get_bus_interfaces s_axi -of_objects $cc] }
-if {[llength $bus] != 1} {error "control AXI interface not uniquely inferred"}
-set busname [get_property NAME $bus]
-set_property interface_mode slave $bus
-# AXI inference may have created an automatic map; replace it before declaring
-# the one reviewed register block, otherwise ad_cpu_interconnect maps two banks.
-foreach map [ipx::get_memory_maps -of_objects $cc] {
-  ipx::remove_memory_map [get_property NAME $map] $cc
-}
-ipx::add_memory_map s_axi $cc
-set_property slave_memory_map_ref s_axi $bus
-set ab [ipx::add_address_block registers [ipx::get_memory_maps s_axi -of_objects $cc]]
-set_property range 4096 $ab
-set_property width 32 $ab
+source [file join [file dirname [info script]] package_axi.tcl]
+set busname [pl_io_package_axi $cc 4096 "control"]
 ipx::associate_bus_interfaces -busif $busname -clock s_axi_aclk $cc
 set clk [ipx::get_bus_interfaces s_axi_aclk -of_objects $cc]
 set p [ipx::add_bus_parameter ASSOCIATED_RESET $clk]

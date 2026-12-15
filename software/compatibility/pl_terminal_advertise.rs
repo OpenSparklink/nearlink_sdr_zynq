@@ -153,6 +153,7 @@ unsafe fn reject(p: *mut a::pl_t_app, rsp_sync: i64, admission: i32, retry: bool
         -1
     }
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pl_t_advertise(p: *mut a::pl_t_app) -> i32 {
     unsafe {
@@ -214,22 +215,28 @@ pub unsafe extern "C" fn pl_t_advertise(p: *mut a::pl_t_app) -> i32 {
             previous_sync = sync;
             (*p).adverts += 1;
             let mut witness = false;
-            let limit = sync + us(1500);
-            let mut wake_ns = sample_deadline_ns(schedule_ns, schedule_now, limit);
-            while pl_t_live(p) != 0 {
-                let mut f = a::sle_found_frame_t::default();
-                let got = pl_t_read_frame(p, &mut f);
-                if got < 0 {
-                    return -1;
-                }
-                if got == 0 {
-                    match pl_t_wait_rx(p, limit, &mut wake_ns) {
-                        Err(()) => return -1,
-                        Ok(false) => break,
-                        Ok(true) => {}
+            let advertising_frames = move |limit| {
+                let mut wake_ns = sample_deadline_ns(schedule_ns, schedule_now, limit);
+                core::iter::from_fn(move || {
+                    while pl_t_live(p) != 0 {
+                        let mut f = a::sle_found_frame_t::default();
+                        match pl_t_read_frame(p, &mut f) {
+                            ..0 => return Some(Err(())),
+                            0 => match pl_t_wait_rx(p, limit, &mut wake_ns) {
+                                Err(()) => return Some(Err(())),
+                                Ok(false) => break,
+                                Ok(true) => continue,
+                            },
+                            _ => return Some(Ok(f)),
+                        }
                     }
-                    continue;
-                }
+                    None
+                })
+            };
+            for frame in advertising_frames(sync + us(1500)) {
+                let Ok(f) = frame else {
+                    return -1;
+                };
                 let v = &f.frame;
                 if v.kind != e::sle_frame_kind_t_SLE_FRAME_BROADCAST
                     || v.packet_type != 0
@@ -318,22 +325,10 @@ pub unsafe extern "C" fn pl_t_advertise(p: *mut a::pl_t_app) -> i32 {
             if sent != 0 {
                 return -1;
             }
-            let limit = aux_sync + us(request_end_us(&opt));
-            let mut wake_ns = sample_deadline_ns(schedule_ns, schedule_now, limit);
-            while pl_t_live(p) != 0 {
-                let mut f = a::sle_found_frame_t::default();
-                let got = pl_t_read_frame(p, &mut f);
-                if got < 0 {
+            for frame in advertising_frames(aux_sync + us(request_end_us(&opt))) {
+                let Ok(f) = frame else {
                     return -1;
-                }
-                if got == 0 {
-                    match pl_t_wait_rx(p, limit, &mut wake_ns) {
-                        Err(()) => return -1,
-                        Ok(false) => break,
-                        Ok(true) => {}
-                    }
-                    continue;
-                }
+                };
                 let v = &f.frame;
                 if v.kind != e::sle_frame_kind_t_SLE_FRAME_BROADCAST {
                     continue;

@@ -320,61 +320,39 @@ impl Channel {
         }
         pc.bitbuf[pc.pos] = bit;
         pc.pos += 1;
-        if pc.state == 1 && pc.pos == 64 {
-            let mut frame = Frame::default();
-            let status =
-                decode_candidate(&self.targets[pc.matched_target as usize], pc, &mut frame);
-            let start = pc.sync_start_sample;
-            self.count_result(status);
-            match status {
-                Status::Ok => {
-                    self.report(
-                        FoundFrame {
-                            sample_index: start,
-                            channel_mhz: self.channel_mhz,
-                            phase: phase as i32,
-                            frame,
-                            ..FoundFrame::default()
-                        },
-                        index,
-                        emit,
-                    );
-                    self.phase_ctx[phase].reset();
-                }
-                Status::NeedMore => {
-                    let pc = &mut self.phase_ctx[phase];
-                    pc.state = 2;
-                    pc.need_bits = frame.total_bits_from_sync.into();
-                    if pc.need_bits > MAX_FRAME_BITS || pc.need_bits <= pc.pos {
-                        self.stats.bad_lengths += 1;
-                        pc.reset();
-                    }
-                }
-                _ => self.phase_ctx[phase].reset(),
+        let header = pc.state == 1 && pc.pos == 64;
+        let body = pc.state == 2 && pc.pos == pc.need_bits;
+        if !header && !body {
+            return;
+        }
+        let mut frame = Frame::default();
+        let status = decode_candidate(&self.targets[pc.matched_target as usize], pc, &mut frame);
+        let start = pc.sync_start_sample;
+        self.count_result(status);
+        if header && status == Status::NeedMore {
+            let pc = &mut self.phase_ctx[phase];
+            pc.state = 2;
+            pc.need_bits = frame.total_bits_from_sync.into();
+            if pc.need_bits > MAX_FRAME_BITS || pc.need_bits <= pc.pos {
+                self.stats.bad_lengths += 1;
+                pc.reset();
             }
             return;
         }
-        if pc.state == 2 && pc.pos == pc.need_bits {
-            let mut frame = Frame::default();
-            let status =
-                decode_candidate(&self.targets[pc.matched_target as usize], pc, &mut frame);
-            let start = pc.sync_start_sample;
-            self.count_result(status);
-            if matches!(status, Status::Ok | Status::Crc24) {
-                self.report(
-                    FoundFrame {
-                        sample_index: start,
-                        channel_mhz: self.channel_mhz,
-                        phase: phase as i32,
-                        frame,
-                        ..FoundFrame::default()
-                    },
-                    index,
-                    emit,
-                );
-            }
-            self.phase_ctx[phase].reset();
+        if status == Status::Ok || (body && status == Status::Crc24) {
+            self.report(
+                FoundFrame {
+                    sample_index: start,
+                    channel_mhz: self.channel_mhz,
+                    phase: phase as i32,
+                    frame,
+                    ..FoundFrame::default()
+                },
+                index,
+                emit,
+            );
         }
+        self.phase_ctx[phase].reset();
     }
     fn fir_mac(&mut self, mre: f32, mim: f32, neon: Option<FirKernel>) -> (f32, f32) {
         let pos = self.fir_pos as usize;

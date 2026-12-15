@@ -22,20 +22,7 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / 'verification/software/sle-stack/tools')
 )
 import sle_frame_reference as ref  # noqa: E402
-
-
-def seed_for(freq_mhz: int) -> int:
-    if freq_mhz == 2402:
-        return 76
-    if 2403 <= freq_mhz <= 2423:
-        return freq_mhz - 2403
-    if freq_mhz == 2424:
-        return 77
-    if 2425 <= freq_mhz <= 2479:
-        return freq_mhz - 2404
-    if freq_mhz == 2480:
-        return 78
-    raise ValueError(f"{freq_mhz} MHz is not a 2.4 GHz SLE physical channel")
+from sle_link_model import mhz_to_phys as seed_for  # noqa: E402
 
 
 def lowpass(x, fs, cutoff=700e3, taps=63):

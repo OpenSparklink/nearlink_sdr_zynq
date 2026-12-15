@@ -35,6 +35,25 @@ def phys_to_rf(phys: int) -> int:
     raise ValueError("physical channel out of range 0..78")
 
 
+_RF_TO_PHYS = {phys_to_rf(p): p for p in range(79)}
+
+
+def rf_to_phys(rf: int) -> int:
+    if rf not in _RF_TO_PHYS:
+        raise ValueError("rf channel out of range 0..78")
+    return _RF_TO_PHYS[rf]
+
+
+def phys_to_mhz(phys: int) -> int:
+    return 2402 + phys_to_rf(phys)
+
+
+def mhz_to_phys(freq_mhz: int) -> int:
+    if not 2402 <= freq_mhz <= 2480:
+        raise ValueError(f"{freq_mhz} MHz is not a 2.4 GHz SLE physical channel")
+    return rf_to_phys(freq_mhz - 2402)
+
+
 def sync32_from_lid(lid: int) -> int:
     """32-bit sync word as an integer whose bit i is the i-th transmitted bit."""
     return sum(b << i for i, b in enumerate(sle_sync.sync_from_lid(lid)))
@@ -73,8 +92,8 @@ def after_eq(a: int, b: int) -> bool:
     return ((a - b) & MASK) < (1 << 29)
 
 
-def phys_to_mhz(phys: int) -> int:
-    return 2402 + phys_to_rf(phys)
+def whitening_seed(slot: int) -> int:
+    return 0x40 | (slot & 0x3F)
 
 
 # --------------------------------------------------------------------------
@@ -154,7 +173,7 @@ class LinkModel:
         slot = (self.base_slot + j * self.period) & MASK
         r = hop_prng(slot, self.sync32)
         phys = hop_channel(r, self.map10)
-        seed = 0x40 | (slot & 0x3F)
+        seed = whitening_seed(slot)
         return {"k": k, "t": t, "slot": slot, "phys": phys, "mhz": phys_to_mhz(phys), "seed": seed}
 
     def recompute_phys(self, ev: dict) -> None:

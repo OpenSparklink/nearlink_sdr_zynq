@@ -2,11 +2,15 @@
 
 //! Finite real-radio probe stimuli and shared source-clock helpers.
 use crate::{
+    pl_probe_objects::{result_ref, wait_event},
     pl_probe_recovery::{recovery_caps, recovery_fail},
     pl_radio::{cmd, mono_ns},
     pl_session::sle_io_caps_bound,
 };
-use core::{ffi::c_char, ptr};
+use core::{
+    ffi::{CStr, c_char},
+    ptr,
+};
 use sle_crypto::{pl_abi as a, runtime_abi as os};
 
 pub(super) const PROTO: i32 = -(a::EPROTO as i32);
@@ -78,64 +82,202 @@ pub unsafe extern "C" fn probe_start(fd: i32, epoch: *mut u64) -> i32 {
     }
 }
 
+pub(super) fn probe_backend() -> a::sle_io_backend {
+    a::sle_io_backend {
+        selected: 1,
+        event_selected: 1,
+        retained: 1,
+        ..Default::default()
+    }
+}
+
+pub(super) unsafe fn start_context(fd: i32) -> Result<a::pl_io_phy_tx_load, i32> {
+    let mut tx = a::pl_io_phy_tx_load {
+        flags: a::PL_IO_PHY_TX_CONNECT,
+        lid: 0x66a275,
+        crc_init: 0x123456,
+        ..Default::default()
+    };
+    check(unsafe { probe_start(fd, &mut tx.epoch) })?;
+    Ok(tx)
+}
+
+pub(super) unsafe fn open_probe(
+    path: *const c_char,
+    step: &CStr,
+) -> Result<(i32, a::pl_io_phy_tx_load), i32> {
+    unsafe {
+        let fd = open(path);
+        if fd < 0 {
+            return Err(-errno());
+        }
+        match start_context(fd) {
+            Ok(tx) => Ok((fd, tx)),
+            Err(e) => Err(recovery_fail(fd, step.as_ptr(), e)),
+        }
+    }
+}
+
+fn check(rc: i32) -> Result<(), i32> {
+    if rc == 0 { Ok(()) } else { Err(rc) }
+}
+
+fn check_terminal(b: &a::sle_io_backend) -> Result<(), i32> {
+    if b.terminal.status != a::SLIO_OK || b.terminal.reason != 0 {
+        Err(PROTO)
+    } else {
+        Ok(())
+    }
+}
+
+unsafe fn event_result(fd: i32, b: &mut a::sle_io_backend) -> Result<a::slio_result, i32> {
+    unsafe {
+        let mut r = a::slio_result::default();
+        let n = crate::pl_probe_rx::rx_probe_result(fd, b, &mut r);
+        if n < 0 {
+            return Err(n);
+        }
+        if n != size_of_val(&r) as i32
+            || crate::pl_receipts::sle_io_retained_result_valid(b, &r, n as u32) == 0
+            || u16::from_le(r.result_kind) != a::SLIO_RESULT_EVENT as u16
+            || r.status != 0
+            || r.reason != 0
+        {
+            return Err(PROTO);
+        }
+        Ok(r)
+    }
+}
+
+// With ordinary context results disposed, the oldest reserved result is EVENT.
+pub(super) unsafe fn wait_and_ack_event(
+    fd: i32,
+    b: &mut a::sle_io_backend,
+    budget: u64,
+    [wait, result, ack]: [&CStr; 3],
+) -> Result<(), i32> {
+    unsafe {
+        check(wait_event(fd, b, budget))
+            .and_then(|()| check_terminal(b))
+            .map_err(|e| recovery_fail(fd, wait.as_ptr(), e))?;
+        let r = event_result(fd, b).map_err(|e| recovery_fail(fd, result.as_ptr(), e))?;
+        check(crate::pl_receipts::sle_io_retained_dispose(
+            fd,
+            b,
+            a::SLIO_ACK_RESULT,
+            result_ref(r.result_id),
+        ))
+        .map_err(|e| recovery_fail(fd, ack.as_ptr(), e))
+    }
+}
+
+fn tx_probe(profile: u32, link: u32) -> (a::sle_io_backend, a::pl_io_phy_start2) {
+    let b = a::sle_io_backend {
+        tx_lmac: 1,
+        rx_lmac: 1,
+        role: a::SLIO_ROLE_G,
+        sample_scale: 4,
+        ifs_samples: 500,
+        phy_profile: profile,
+        ..probe_backend()
+    };
+    let start = a::pl_io_phy_start2 {
+        epoch: mono_ns(),
+        seed: 77,
+        lid: 0x66a275,
+        crc_init: 0x555555,
+        link: a::PL_IO_PHY_LINK_CONNECT | link,
+        ..Default::default()
+    };
+    (b, start)
+}
+
+fn tx_load(start: &a::pl_io_phy_start2, length: u32) -> a::pl_io_phy_tx_load {
+    a::pl_io_phy_tx_load {
+        epoch: start.epoch,
+        seed: start.seed,
+        lid: start.lid,
+        crc_init: start.crc_init,
+        flags: a::PL_IO_PHY_TX_CONNECT,
+        job: 1,
+        length,
+        rawinfo: (length << 9) | 1,
+        ..Default::default()
+    }
+}
+
+fn tx_event(target: u64, end: u64, generation: u64) -> a::slio_event {
+    a::slio_event {
+        slot_origin_sample: (target - 4_000).to_le(),
+        tx_target_sample: target.to_le(),
+        event_end_sample: end.to_le(),
+        submit_by_sample: (target - 8_000).to_le(),
+        rx_seed: 77u16.to_le(),
+        tx_seed: 77u16.to_le(),
+        time_valid: 9u32.to_le(),
+        schedule_gen: generation.to_le(),
+        action: (a::SLIO_TX_ONLY as u16).to_le(),
+        rx_limit: 1u16.to_le(),
+        guard_samples: 2_000u32.to_le(),
+        ..Default::default()
+    }
+}
+
+unsafe fn submit_tx(
+    fd: i32,
+    b: &mut a::sle_io_backend,
+    event: &a::slio_event,
+    base: u64,
+    tail: u32,
+    flags: u32,
+) -> Result<a::slio_result, i32> {
+    use crate::pl_transport_event::{sle_io_event_submit, sle_io_event_wait};
+    let meta = a::slio_event_metadata {
+        flags: flags | a::SLIO_PS_CAL_VALID,
+        calibration_gen: 1,
+        calibration_start: base,
+        calibration_end: u64::from_le(event.event_end_sample),
+        epoch_base: base,
+        tail_samples: tail,
+        ..Default::default()
+    };
+    unsafe {
+        check(sle_io_event_submit(fd, b, event, &meta))?;
+        check(sle_io_event_wait(fd, b, 100))?;
+        check_terminal(b)?;
+        event_result(fd, b)
+    }
+}
+
 // One timed 255-byte PRBS9 transmission for the WS63 factory RX packet counter.
 pub(super) unsafe fn factory_tx(path: *const c_char, pilot4: bool) -> i32 {
     use crate::pl_objects::{sle_io_context, sle_io_put_frame};
     use crate::pl_probe_cli::sle_pl_probe_info;
-    use crate::pl_probe_rx::{prbs9_bytes, rx_probe_result};
-    use crate::pl_receipts::{sle_io_retained_dispose, sle_io_retained_result_valid};
+    use crate::pl_probe_rx::prbs9_bytes;
+    use crate::pl_receipts::sle_io_retained_dispose;
     use crate::pl_session::sle_io_end;
-    use crate::pl_transport_event::{sle_io_event_submit, sle_io_event_wait};
     unsafe {
         let fd = open(path);
         if fd < 0 {
             return -errno();
         }
-        let mut b = a::sle_io_backend {
-            selected: 1,
-            event_selected: 1,
-            retained: 1,
-            tx_lmac: 1,
-            rx_lmac: 1,
-            role: a::SLIO_ROLE_G,
-            sample_scale: 4,
-            ifs_samples: 500,
-            phy_profile: if pilot4 {
+        let (mut b, mut start) = tx_probe(
+            if pilot4 {
                 a::SLIO_PHY_FT2_FACTORY_TX_PILOT4
             } else {
                 a::SLIO_PHY_FT2_FACTORY_TX
             },
-            ..Default::default()
-        };
-        let mut start = a::pl_io_phy_start2 {
-            epoch: mono_ns(),
-            seed: 77,
-            lid: 0x66a275,
-            crc_init: 0x555555,
-            link: a::PL_IO_PHY_LINK_CONNECT
-                | a::PL_IO_PHY_ACTIVE
+            a::PL_IO_PHY_ACTIVE
                 | if pilot4 {
                     a::PL_IO_PHY_FT2_FACTORY_TX_PILOT4
                 } else {
                     a::PL_IO_PHY_FT2_FACTORY_TX
                 },
-            ..Default::default()
-        };
-        let mut tx = a::pl_io_phy_tx_load {
-            epoch: start.epoch,
-            seed: start.seed,
-            lid: start.lid,
-            crc_init: start.crc_init,
-            flags: a::PL_IO_PHY_TX_CONNECT,
-            job: 1,
-            length: 255,
-            rawinfo: (255 << 9) | 1,
-            ..Default::default()
-        };
+        );
+        let mut tx = tx_load(&start, 255);
         for (byte, prbs) in tx.payload[..255].iter_mut().zip(prbs9_bytes()) {
             *byte = prbs;
         }
-        let check = |e| if e == 0 { Ok(()) } else { Err(e) };
         let result = (|| {
             let mut tail = a::pl_io_phy_reply_status::default();
             let mut epoch = a::pl_io_epoch_info::default();
@@ -160,49 +302,23 @@ pub(super) unsafe fn factory_tx(path: *const c_char, pilot4: bool) -> i32 {
             let at = u64::from_le(time.now_sample) + 320000;
             let end = at + 40000;
             let event = a::slio_event {
-                slot_origin_sample: (at - 4000).to_le(),
-                tx_target_sample: at.to_le(),
-                event_end_sample: end.to_le(),
-                submit_by_sample: (at - 8000).to_le(),
                 radio_ready_by_sample: time.now_sample,
-                rx_seed: 77u16.to_le(),
-                tx_seed: 77u16.to_le(),
-                time_valid: 9u32.to_le(),
-                schedule_gen: 1u64.to_le(),
-                action: (a::SLIO_TX_ONLY as u16).to_le(),
                 radio_mode: 1u16.to_le(),
-                rx_limit: 1u16.to_le(),
-                guard_samples: 2000u32.to_le(),
-                ..Default::default()
+                ..tx_event(at, end, 1)
             };
-            let meta = a::slio_event_metadata {
-                flags: a::SLIO_PS_RADIO_READY | a::SLIO_PS_CAL_VALID,
-                calibration_gen: 1,
-                calibration_start: epoch.base,
-                calibration_end: end,
-                epoch_base: epoch.base,
-                tail_samples: tail.reserved,
-                ..Default::default()
-            };
-            check(sle_io_event_submit(fd, &mut b, &event, &meta))?;
-            check(sle_io_event_wait(fd, &mut b, 100))?;
-            if b.terminal.status != a::SLIO_OK || b.terminal.reason != 0 {
-                return Err(PROTO);
-            }
-            let mut r = a::slio_result::default();
-            let n = rx_probe_result(fd, &mut b, &mut r);
-            if n < 0 {
-                return Err(n);
-            }
+            let r = submit_tx(
+                fd,
+                &mut b,
+                &event,
+                epoch.base,
+                tail.reserved,
+                a::SLIO_PS_RADIO_READY,
+            )?;
             let required = a::SLIO_VALID_FIRST | a::SLIO_VALID_LAST;
             let first = u64::from_le(r.first_sample);
             let last = u64::from_le(r.last_sample);
             let expected = if pilot4 { 14913 } else { 12801 };
-            if sle_io_retained_result_valid(&b, &r, n as u32) == 0
-                || r.result_kind != a::SLIO_RESULT_EVENT as u16
-                || r.status != 0
-                || r.reason != 0
-                || u32::from_le(r.valid_flags) & required != required
+            if u32::from_le(r.valid_flags) & required != required
                 || last.checked_sub(first) != Some(expected - 1)
             {
                 return Err(PROTO);
@@ -214,11 +330,7 @@ pub(super) unsafe fn factory_tx(path: *const c_char, pilot4: bool) -> i32 {
                 last,
                 expected,
             );
-            let receipt = a::slio_ref {
-                id: r.result_id,
-                kind: (a::SLIO_RESULT as u16).to_le(),
-                ..Default::default()
-            };
+            let receipt = result_ref(r.result_id);
             check(sle_io_retained_dispose(
                 fd,
                 &mut b,
@@ -253,17 +365,11 @@ pub(super) unsafe fn timed_fastlock(
     use crate::pl_objects::{sle_io_context, sle_io_put_frame};
     use crate::pl_probe_cli::sle_pl_probe_info;
     use crate::pl_probe_recovery::recovery_stop;
-    use crate::pl_probe_rx::rx_probe_result;
     use crate::pl_receipts::{
         sle_io_retained_dispose, sle_io_retained_fetch, sle_io_retained_frame_valid,
         sle_io_retained_result_valid,
     };
     use crate::pl_session::sle_io_end;
-    use crate::pl_transport_event::{sle_io_event_submit, sle_io_event_wait};
-
-    fn check(rc: i32) -> Result<(), i32> {
-        if rc == 0 { Ok(()) } else { Err(rc) }
-    }
 
     unsafe fn drain(fd: i32, b: &mut a::sle_io_backend, mut r: a::slio_result) -> Result<(), i32> {
         unsafe {
@@ -327,26 +433,7 @@ pub(super) unsafe fn timed_fastlock(
         if fd < 0 {
             return -errno();
         }
-        let mut b = a::sle_io_backend {
-            selected: 1,
-            event_selected: 1,
-            retained: 1,
-            rx_lmac: 1,
-            tx_lmac: 1,
-            role: a::SLIO_ROLE_G,
-            sample_scale: 4,
-            ifs_samples: 500,
-            phy_profile: a::SLIO_PHY_FT1_1M_16M,
-            ..Default::default()
-        };
-        let mut start = a::pl_io_phy_start2 {
-            epoch: mono_ns(),
-            seed: 77,
-            lid: 0x66a275,
-            crc_init: 0x555555,
-            link: a::PL_IO_PHY_LINK_CONNECT | a::PL_IO_PHY_FT1_1M_16M,
-            ..Default::default()
-        };
+        let (mut b, mut start) = tx_probe(a::SLIO_PHY_FT1_1M_16M, a::PL_IO_PHY_FT1_1M_16M);
         let mut epoch = a::pl_io_epoch_info::default();
         let mut tail = a::pl_io_phy_reply_status::default();
         let mut home = None;
@@ -371,17 +458,7 @@ pub(super) unsafe fn timed_fastlock(
             if epoch.valid == 0 || epoch.epoch != start.epoch {
                 return Err(PROTO);
             }
-            let mut tx = a::pl_io_phy_tx_load {
-                epoch: start.epoch,
-                lid: start.lid,
-                seed: start.seed,
-                crc_init: start.crc_init,
-                flags: a::PL_IO_PHY_TX_CONNECT,
-                job: 1,
-                length: 12,
-                rawinfo: (12 << 9) | 1,
-                ..Default::default()
-            };
+            let mut tx = tx_load(&start, 12);
             check(sle_io_context(fd, &mut b, &tx))?;
             const LEAD: u64 = 320_000;
             const SPACING: u64 = 180_000; // 90 ms / 8 at 16 MS/s.
@@ -492,46 +569,10 @@ pub(super) unsafe fn timed_fastlock(
                 }
                 let target = radio.last_sample + 48_000;
                 let end = target + 24_000;
-                let mut event = a::slio_event {
-                    slot_origin_sample: (target - 4_000).to_le(),
-                    tx_target_sample: target.to_le(),
-                    event_end_sample: end.to_le(),
-                    submit_by_sample: (target - 8_000).to_le(),
-                    rx_seed: 77u16.to_le(),
-                    tx_seed: 77u16.to_le(),
-                    time_valid: 9u32.to_le(),
-                    schedule_gen: (if rolling { 1 } else { index as u64 + 1 }).to_le(),
-                    action: (a::SLIO_TX_ONLY as u16).to_le(),
-                    rx_limit: 1u16.to_le(),
-                    guard_samples: 2_000u32.to_le(),
-                    ..Default::default()
-                };
+                let mut event = tx_event(target, end, if rolling { 1 } else { index as u64 + 1 });
                 timed_event_fields(&mut event, &radio, hz);
-                let meta = a::slio_event_metadata {
-                    flags: a::SLIO_PS_CAL_VALID,
-                    calibration_gen: 1,
-                    calibration_start: epoch.base,
-                    calibration_end: end,
-                    epoch_base: epoch.base,
-                    tail_samples: tail.reserved,
-                    ..Default::default()
-                };
-                check(sle_io_event_submit(fd, &mut b, &event, &meta))?;
-                check(sle_io_event_wait(fd, &mut b, 100))?;
-                if b.terminal.status != a::SLIO_OK || b.terminal.reason != 0 {
-                    return Err(PROTO);
-                }
-                let mut r = a::slio_result::default();
-                let n = rx_probe_result(fd, &mut b, &mut r);
-                if n < 0 {
-                    return Err(n);
-                }
-                if sle_io_retained_result_valid(&b, &r, n as u32) == 0
-                    || r.result_kind != a::SLIO_RESULT_EVENT as u16
-                    || r.status != 0
-                    || r.reason != 0
-                    || u32::from_le(r.valid_flags) & a::SLIO_VALID_FIRST == 0
-                {
+                let r = submit_tx(fd, &mut b, &event, epoch.base, tail.reserved, 0)?;
+                if u32::from_le(r.valid_flags) & a::SLIO_VALID_FIRST == 0 {
                     return Err(PROTO);
                 }
                 os::printf(

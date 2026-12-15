@@ -38,13 +38,7 @@ def check_vector(line):
     k, conn, wide, length, empty, seed, n = map(int, (k, conn, wide, length, empty, seed, n))
     lid, initial, info = (int(v, 16) for v in (lid, initial, info))
     # Independent polynomial construction, not the C helper's byte-array BCH.
-    a = (lid << 2) | 1
-    code = a | (remainder(a << 5, 0x25) << 26)
-    r, mask = [1] * 5, 0
-    for i in range(31):
-        mask |= r[4] << i
-        r = [r[1] ^ r[4]] + r[:4]
-    sync = code ^ mask
+    sync = sync_reference(lid)
     header = low_bits(info, 20)
     payload = sum((low_bits((j * 29 + k * 17 + length) & 255, 8) for j in range(length)), [])
     hc = crc(header, 12, 0x80F, sync & 0xFFF)

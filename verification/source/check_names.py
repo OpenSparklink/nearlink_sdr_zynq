@@ -52,6 +52,7 @@ VCXO_INSTANCE = 'axi_vcxo_ctrl_v1_0_S00_AXI_inst'
 TECHNICAL_NAMES = {
     'platforms/e310/linux/uapi/pl_io_uapi.h': FRAME_A3,
     'platforms/e310/linux/pl_io-driver/sle_pl_io_rx.c': FRAME_A3,
+    'build-support/fpga/pl_io/ant/board.py': ("'io_v1'",),
     'build-support/fpga/pl_io/board-build/audit_release.py': ("'io_v1'",),
     'build-support/fpga/pl_io/board-build/integrate.py': ("'io_v1'",),
     'build-support/fpga/pl_io/board-build/run.py': ("'io_v1'", VCXO_PREPARED_SOURCE.stem),

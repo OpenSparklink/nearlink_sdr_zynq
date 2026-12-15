@@ -3,15 +3,11 @@
 """Audit prepared vendor sources and the candidate guard. This is not a Vivado BD/CDC check."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import board
+from board import sha
 from prepare import PRODUCTION_GUARD, production_rx_bd
-
-
-def sha(p):
-    return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
 def main():

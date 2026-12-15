@@ -3,10 +3,12 @@
 //! Eight externally triggered RX observations checked against the built-in RX mirror.
 use crate::{
     pl_objects::sle_io_context,
-    pl_probe_objects::{Frame, fetch, result_ref, stable, stop_ref, wait_event},
+    pl_probe_objects::{Frame, fetch, result_ref, stable, stop_ref},
     pl_probe_recovery::{recovery_fail, recovery_stop},
     pl_probe_rx::{rx_probe_event, rx_probe_result},
-    pl_probe_stimulus::{PROTO, errno, open, probe_payload, probe_start},
+    pl_probe_stimulus::{
+        PROTO, errno, open_probe, probe_backend, probe_payload, wait_and_ack_event,
+    },
     pl_receipts::{
         sle_io_retained_dispose, sle_io_retained_frame_valid, sle_io_retained_result_valid,
     },
@@ -26,27 +28,13 @@ pub unsafe extern "C" fn rx_lmac_check(path: *const c_char) -> i32 {
         let Some(mirror) = sle_pl_mirror_provider() else {
             return -(a::EOPNOTSUPP as i32);
         };
-        let mut b = a::sle_io_backend {
-            selected: 1,
-            event_selected: 1,
-            retained: 1,
-            rx_lmac: 1,
-            ..Default::default()
+        let (fd, context) = match open_probe(path, c"lmac_install") {
+            Ok(pair) => pair,
+            Err(e) => return e,
         };
-        let mut context = a::pl_io_phy_tx_load {
-            flags: a::PL_IO_PHY_TX_CONNECT,
-            lid: 0x66a275,
-            crc_init: 0x123456,
-            ..Default::default()
-        };
-        let fd = open(path);
-        if fd < 0 {
-            return -errno();
-        }
-        let mut e = probe_start(fd, &raw mut context.epoch);
-        if e == 0 {
-            e = sle_io_context(fd, &mut b, &context);
-        }
+        let mut b = probe_backend();
+        b.rx_lmac = 1;
+        let mut e = sle_io_context(fd, &mut b, &context);
         if e != 0 {
             return recovery_fail(fd, c"lmac_install".as_ptr(), e);
         }
@@ -82,34 +70,15 @@ pub unsafe extern "C" fn rx_lmac_check(path: *const c_char) -> i32 {
             if e != 0 {
                 return recovery_fail(fd, c"lmac_event".as_ptr(), e);
             }
-            e = wait_event(fd, &mut b, 3_000_000_000);
-            if e != 0 || b.terminal.status != a::SLIO_OK || b.terminal.reason != 0 {
-                return recovery_fail(fd, c"lmac_wait".as_ptr(), if e != 0 { e } else { PROTO });
-            }
-            let mut event = a::slio_result::default();
-            let mut rx = a::slio_result::default();
-            e = rx_probe_result(fd, &mut b, &mut event);
-            if e != size_of_val(&event) as i32
-                || sle_io_retained_result_valid(&b, &event, e as u32) == 0
-                || u16::from_le(event.result_kind) != a::SLIO_RESULT_EVENT as u16
-                || event.status != 0
-                || event.reason != 0
-            {
-                return recovery_fail(
-                    fd,
-                    c"lmac_event_result".as_ptr(),
-                    if e < 0 { e } else { PROTO },
-                );
-            }
-            e = sle_io_retained_dispose(
+            if let Err(e) = wait_and_ack_event(
                 fd,
                 &mut b,
-                a::SLIO_ACK_RESULT,
-                result_ref(event.result_id),
-            );
-            if e != 0 {
-                return recovery_fail(fd, c"lmac_event_ack".as_ptr(), e);
+                3_000_000_000,
+                [c"lmac_wait", c"lmac_event_result", c"lmac_event_ack"],
+            ) {
+                return e;
             }
+            let mut rx = a::slio_result::default();
             e = rx_probe_result(fd, &mut b, &mut rx);
             if !failed {
                 sequence += 1;

@@ -8,6 +8,67 @@ use core::{
 };
 use sle_crypto::{engine_abi as alloc, pl_storage_abi as a, runtime_abi as os};
 
+// G stores its event directly, T stores the event together with two counters.
+// Keep each node's concrete decoded type when clearing and decompressing it.
+macro_rules! load_event {
+    ($p:ident, $k:ident, $compact:expr, $result:expr) => {{
+        if $compact == 0 {
+            (*$p).n_events.add($k as usize)
+        } else if !(*$p).active.is_null() && $k == (*(*$p).active).k as u32 {
+            (*$p).active.cast_const()
+        } else {
+            let decoded = &raw mut (*$p).decoded;
+            decoded.write_bytes(0, 1);
+            if $k < (*$p).n_started
+                && $crate::pl_storage::sle_pl_io_store_get(
+                    (&raw mut (*$p).store).cast(),
+                    $k,
+                    decoded.cast(),
+                ) != 0
+            {
+                decoded.write_bytes(0, 1);
+                (*$p).err = -(sle_crypto::pl_abi::EIO as i32);
+            }
+            $result
+        }
+    }};
+}
+pub(super) use load_event;
+
+macro_rules! begin_event {
+    ($p:ident, $tx:ident, $compact:expr) => {{
+        let n = (*$p).n_events.add(if $compact != 0 {
+            0
+        } else {
+            (*$p).n_started as usize
+        });
+        (*$p).n_started += 1;
+        if $compact != 0 {
+            n.write_bytes(0, 1);
+        }
+        (*n).present = 1;
+        (*n).k = $tx.k;
+        (*n).phys = $tx.ev.phys as u32;
+        (*n).mhz = $tx.ev.mhz as u32;
+        (*n).seed = u32::from($tx.ev.white_seed);
+        (*n).sync = $crate::clock::sle_ns_to_samples($tx.ev.t_ns, sle_crypto::engine_abi::RADIO_FS);
+        (*n).gate = -1;
+        (*n).anchor = -1;
+        (*n).first_dac = -1;
+        (*n).peer_rx_tag = -1;
+        (*n).peer_sync = (*n).sync;
+        (*n).peer_error = i64::MIN;
+        (*n).peer_tracking = (*$p).peer_tracking;
+        (*n).peer_offset = (*$p).peer_clock.offset;
+        (*n).peer_offset_next = (*$p).peer_clock.offset;
+        (*n).submit_slack = i64::MIN;
+        (*n).selected_ns = $crate::iio::sle_iio_now_ns();
+        (*n).outcome = c"incomplete".as_ptr();
+        n
+    }};
+}
+pub(super) use begin_event;
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sle_pl_io_store_close(s: *mut a::sle_pl_io_store) {
     unsafe {

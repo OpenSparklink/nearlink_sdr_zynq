@@ -14,7 +14,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / 'build-support/fpga/pl_io/ant'))
 import board
-from prepare import PRODUCTION_GUARD, omit_bd_commands
+from board import DMA_CONTRACT, IRQ_ROUTES, sha
+from prepare import PRODUCTION_GUARD, omit_bd_commands, replace_once
 
 RX_RTL = (
     'sle_phy_lag1.v',
@@ -39,19 +40,6 @@ FT2_TX_RTL = (
     'sle_phy_polar_rank.v',
 )
 TX_ROM = ('gfsk_dphase.mem', 'gfsk_sine.mem', 'gfsk_envelope.mem')
-IRQ_ROUTES = {
-    'io_v1': {'ps_index': 13, 'gic_spi': 57, 'trigger': 'level_high'},
-    'control': {'ps_index': 12, 'gic_spi': 56, 'trigger': 'level_high'},
-}
-DMA_CONTRACT = {
-    'port': 'S_AXI_HP1',
-    'protocol': 'AXI3',
-    'data_width': 64,
-    'clock': 'clk_fpga_0',
-    'interconnect': 'direct',
-    'abi': '0x00010000',
-    'ring_bytes': 73728,
-}
 
 
 def image_capabilities(multirate_link, ft2_link=False):
@@ -83,16 +71,6 @@ def image_capabilities(multirate_link, ft2_link=False):
         )
         caps['constant_value'] |= (1 << 8) | (3 << 10) | (3 << 13)
     return caps
-
-
-def sha(p):
-    return hashlib.sha256(p.read_bytes()).hexdigest()
-
-
-def replace_once(s, old, new):
-    if s.count(old) != 1:
-        raise ValueError('expected one occurrence: ' + old)
-    return s.replace(old, new)
 
 
 def omit_unused_tdd_and_tx(bd):
@@ -782,6 +760,8 @@ def main():
             name: sha(ROOT / name)
             for name in (
                 'build-support/fpga/vivado_local.py',
+                'build-support/fpga/pl_io/ant/board.py',
+                'build-support/fpga/pl_io/ant/prepare.py',
                 'build-support/fpga/pl_io/board-build/run.py',
                 'build-support/fpga/pl_io/board-build/integrate.py',
             )

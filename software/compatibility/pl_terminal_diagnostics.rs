@@ -3,8 +3,7 @@
 //! Bounded PL T timing capture and post-STOP diagnostic export.
 use crate::{
     iio::sle_iio_now_ns as mono,
-    pl_recovery::sle_radio_pl_io_retained_recover,
-    pl_storage::{sle_pl_io_store_get, sle_pl_io_store_put},
+    pl_storage::{begin_event, load_event, sle_pl_io_store_put},
 };
 use core::{
     ffi::{CStr, c_char, c_void},
@@ -42,25 +41,7 @@ const STARTUP: [&CStr; 9] = [
     c"cal_begin",
 ];
 #[unsafe(no_mangle)]
-pub static mut pl_t_options_value: a::pl_t_options = a::pl_t_options {
-    local: [0xc2, 0x53, 0x4c, 0x45, 0, 0x20],
-    seconds: 60,
-    connect_seconds: 30,
-    hold_seconds: 6,
-    tx_lead_us: 400,
-    rx_gain_db: 20,
-    access_response_us: a::T_RSP_US as i32,
-    tx_gain: c"-10".as_ptr(),
-    prepare_us: 1000,
-    fire_us: 400,
-    guard_us: 100,
-    recover_us: 4500,
-    diag_events: -1,
-    cpu: 1,
-    fifo_prio: 80,
-    // This C ABI options record consists only of integers and nullable pointers.
-    ..unsafe { core::mem::zeroed() }
-};
+pub static mut pl_t_options_value: a::pl_t_options = crate::pl_node::TERMINAL_DEFAULTS;
 #[unsafe(no_mangle)]
 pub static mut pl_t_interrupted: i32 = 0;
 #[allow(clippy::unnecessary_cast)] // libc long is 32 bits on ARM and 64 bits on the host.
@@ -247,22 +228,13 @@ pub unsafe extern "C" fn pl_t_retained_startup(p: *mut a::pl_t_app) -> i32 {
         (*(*p).r).trace_stop = Some(stop_trace);
         (*(*p).r).retained_trace_ctx = p.cast();
         (*(*p).r).retained.cal = &raw const (*p).cal;
-        let mut rec = pl::sle_pl_io_retained_recovery::default();
-        let err = sle_radio_pl_io_retained_recover((*p).r.cast(), &mut rec);
-        let why = if !rec.reason.is_null() {
-            rec.reason
-        } else if rec.retained != 0 {
-            c"recovered".as_ptr()
-        } else {
-            c"ordinary_open".as_ptr()
-        };
-        trace!(p,c"retained_recovery",c",\"retained\":%d,\"session\":%llu,\"epoch\":%llu,\"profile_gen\":%u,\"command_high\":%llu,\"results\":%u,\"frames\":%u,\"unknown\":%u,\"end\":%d,\"error\":%d,\"reason\":\"%s\"",rec.retained,rec.session,rec.epoch,rec.profile_gen,rec.command,rec.results,rec.frames,rec.unknown,rec.end,err,why);
-        err
+        crate::pl_retained::recover_and_record(a::pl_t_record, p, (*p).r.cast())
     }
 }
+const CAL_TTL: i64 = a::CAL_TTL as i64;
 unsafe fn cal_record(p: *mut a::pl_t_app, e: &a::pl_t_event) {
     unsafe {
-        trace!(p,c"retained_calibration_interval",c",\"reason\":\"calibration_interval_expired\",\"start\":%lld,\"end\":%lld,\"origin\":%lld,\"event_end\":%lld,\"now\":%lld,\"ttl\":%lld",e.cal_start,e.cal_end,e.cal_origin,e.cal_event_end,e.cal_now,i64::from(a::CAL_TTL));
+        trace!(p,c"retained_calibration_interval",c",\"reason\":\"calibration_interval_expired\",\"start\":%lld,\"end\":%lld,\"origin\":%lld,\"event_end\":%lld,\"now\":%lld,\"ttl\":%lld",e.cal_start,e.cal_end,e.cal_origin,e.cal_event_end,e.cal_now,CAL_TTL);
     }
 }
 #[unsafe(no_mangle)]
@@ -272,39 +244,7 @@ pub unsafe extern "C" fn pl_t_retained_cal_guard(
     origin: i64,
     end: i64,
 ) -> i32 {
-    unsafe {
-        if crate::pl_retained::sle_pl_io_retained_cal_interval(
-            (&raw const (*p).cal).cast(),
-            now,
-            origin,
-            end,
-            i64::from(a::CAL_TTL),
-        ) != 0
-        {
-            return 1;
-        }
-        let mut scratch = a::pl_t_event::default();
-        let active = (*p).active;
-        let e = if active.is_null() {
-            &mut scratch
-        } else {
-            &mut *active
-        };
-        e.cal_rejected = 1;
-        e.cal_start = (*p).cal.last_sample;
-        e.cal_end = (*p)
-            .cal
-            .last_sample
-            .checked_add(i64::from(a::CAL_TTL))
-            .unwrap_or(-1);
-        e.cal_origin = origin;
-        e.cal_event_end = end;
-        e.cal_now = now;
-        if (*p).quiet == 0 {
-            cal_record(p, e);
-        }
-        0
-    }
+    unsafe { crate::pl_retained::cal_guard!(p, now, origin, end, CAL_TTL, cal_record) }
 }
 unsafe fn tx_record(p: *mut a::pl_t_app, t: &a::pl_t_tx_trace) {
     unsafe {
@@ -378,21 +318,12 @@ unsafe fn counter_at(p: *mut a::pl_t_app, i: u32) -> *mut a::pl_t_counter {
 }
 unsafe fn event_at(p: *mut a::pl_t_app, k: u32) -> *const a::pl_t_event {
     unsafe {
-        if a::pl_t_options_value.compact_records == 0 {
-            return (*p).n_events.add(k as usize);
-        }
-        if !(*p).active.is_null() && k == (*(*p).active).k as u32 {
-            return (*p).active;
-        }
-        let decoded = &raw mut (*p).decoded;
-        decoded.write_bytes(0, 1);
-        if k < (*p).n_started
-            && sle_pl_io_store_get((&raw mut (*p).store).cast(), k, decoded.cast()) != 0
-        {
-            decoded.write_bytes(0, 1);
-            (*p).err = -(pl::EIO as i32);
-        }
-        &raw const (*decoded).event
+        load_event!(
+            p,
+            k,
+            a::pl_t_options_value.compact_records,
+            &raw const (*p).decoded.event
+        )
     }
 }
 unsafe fn counter_record_at(p: *mut a::pl_t_app, i: u32) -> *const a::pl_t_counter {
@@ -428,34 +359,10 @@ pub unsafe extern "C" fn pl_t_event_begin(
                 return ptr::null_mut();
             }
         }
-        let e = (*p).n_events.add(if opt.compact_records != 0 {
-            0
-        } else {
-            (*p).n_started as usize
-        });
-        (*p).n_started += 1;
+        let e = begin_event!(p, tx, opt.compact_records);
         if opt.compact_records != 0 {
-            e.write_bytes(0, 1);
             (*p).n_counters.add(2).write_bytes(0, 2);
         }
-        (*e).present = 1;
-        (*e).k = tx.k;
-        (*e).phys = tx.ev.phys as u32;
-        (*e).mhz = tx.ev.mhz as u32;
-        (*e).seed = u32::from(tx.ev.white_seed);
-        (*e).sync = crate::clock::sle_ns_to_samples(tx.ev.t_ns, e::RADIO_FS);
-        (*e).gate = -1;
-        (*e).anchor = -1;
-        (*e).first_dac = -1;
-        (*e).peer_rx_tag = -1;
-        (*e).peer_sync = (*e).sync;
-        (*e).peer_error = i64::MIN;
-        (*e).peer_tracking = (*p).peer_tracking;
-        (*e).peer_offset = (*p).peer_clock.offset;
-        (*e).peer_offset_next = (*p).peer_clock.offset;
-        (*e).submit_slack = i64::MIN;
-        (*e).selected_ns = mono();
-        (*e).outcome = c"incomplete".as_ptr();
         (*e).tx.class = c"event".as_ptr();
         (*e).tx.terminal = c"not_submitted".as_ptr();
         (*e).tx.sequence = (*p).tx_trace_total + 1 + (*e).k as u64;

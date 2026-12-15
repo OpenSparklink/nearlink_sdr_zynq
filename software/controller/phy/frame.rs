@@ -3,6 +3,9 @@
 //! Frame-type-1 GFSK bit codec. Bit arrays are in air order, one byte per bit.
 //! CRC and wire conventions are those of sle_phy.h and retained PHY vectors.
 pub const BROADCAST_SYNC: u32 = 0x5a2bda62;
+const CRC12_POLY: u32 = 0x80f;
+const CRC24_POLY: u32 = 0x65b;
+const BROADCAST_CRC_INIT: u32 = 0x555555;
 pub const MAX_PAYLOAD: usize = 2047;
 pub const MAX_FRAME_BITS: usize = 32 + 32 + MAX_PAYLOAD * 8 + 24;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,10 +161,8 @@ pub fn crc(bits: &[u8], width: u32, poly: u32, init: u32) -> u32 {
     c.state
 }
 pub fn crc_bits(state: u32, out: &mut [u8]) {
-    let width = out.len();
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = ((state.checked_shr((width - 1 - i) as u32).unwrap_or(0)) & 1) as u8;
-    }
+    u32_to_bits(state, out);
+    out.reverse();
 }
 pub fn bits_to_u32(bits: &[u8]) -> u32 {
     bits.iter()
@@ -176,9 +177,7 @@ pub fn u32_to_bits(value: u32, out: &mut [u8]) {
 }
 pub fn bytes_to_bits(bytes: &[u8], out: &mut [u8]) {
     for (byte, bits) in bytes.iter().zip(out.as_chunks_mut::<8>().0.iter_mut()) {
-        for (i, bit) in bits.iter_mut().enumerate() {
-            *bit = (byte >> i) & 1;
-        }
+        u32_to_bits(u32::from(*byte), bits);
     }
 }
 pub fn bits_to_bytes(bits: &[u8], out: &mut [u8]) {
@@ -289,6 +288,14 @@ impl ConnectHeader {
         out
     }
 }
+fn crc12_init(sync: &[u8; 32]) -> u16 {
+    bits_to_u32(&sync[..12]) as u16
+}
+fn header_crc(info: &[u8], init: u16) -> [u8; 12] {
+    let mut checksum = [0; 12];
+    crc_bits(crc(info, 12, CRC12_POLY, init.into()), &mut checksum);
+    checksum
+}
 fn emit(
     out: &mut [u8],
     sync: &[u8; 32],
@@ -299,11 +306,7 @@ fn emit(
     init: u32,
 ) -> usize {
     out[..32].copy_from_slice(sync);
-    let mut checksum = [0; 12];
-    crc_bits(
-        crc(info, 12, 0x80f, bits_to_u32(sync) & 0xfff),
-        &mut checksum,
-    );
+    let checksum = header_crc(info, crc12_init(sync));
     let mut white = White::new(seed);
     let mut pos = 32;
     for &b in info.iter().chain(&checksum) {
@@ -311,15 +314,14 @@ fn emit(
         pos += 1;
     }
     if body {
-        let mut c = Crc::new(24, 0x65b, init);
-        for byte in payload {
-            for bit in 0..8 {
-                let b = (byte >> bit) & 1;
-                c.bit(b);
-                out[pos] = b ^ white.bit();
-                pos += 1;
-            }
+        let mut c = Crc::new(24, CRC24_POLY, init);
+        let end = pos + payload.len() * 8;
+        bytes_to_bits(payload, &mut out[pos..end]);
+        for bit in &mut out[pos..end] {
+            c.bit(*bit);
+            *bit ^= white.bit();
         }
+        pos = end;
         let mut tail = [0; 24];
         crc_bits(c.state, &mut tail);
         for b in tail {
@@ -347,7 +349,7 @@ pub fn encode_broadcast(
     u32_to_bits(payload.len() as u32, &mut info[12..]);
     let mut sync = [0; 32];
     u32_to_bits(BROADCAST_SYNC, &mut sync);
-    emit(out, &sync, &info, payload, seed, true, 0x555555)
+    emit(out, &sync, &info, payload, seed, true, BROADCAST_CRC_INIT)
 }
 pub fn connect_length(len: usize, config: &Config, header: &ConnectHeader) -> Option<usize> {
     if config.validate() != Status::Ok
@@ -390,9 +392,7 @@ fn header(bits: &[u8], white: &mut White) -> [u8; 32] {
     out
 }
 fn header_ok(header: &[u8; 32], init: u16) -> bool {
-    let mut check = [0; 12];
-    crc_bits(crc(&header[..20], 12, 0x80f, init.into()), &mut check);
-    header[20..] == check
+    header[20..] == header_crc(&header[..20], init)
 }
 fn parse_connect(header: &[u8; 32], out: &mut Frame) {
     out.conn_pkt_type = bits_to_u32(&header[..2]) as u8;
@@ -406,17 +406,17 @@ fn parse_connect(header: &[u8; 32], out: &mut Frame) {
 }
 fn body(bits: &[u8], white: &mut White, init: u32, out: &mut Frame) -> Status {
     let n = out.length as usize;
-    let mut c = Crc::new(24, 0x65b, init);
+    let mut c = Crc::new(24, CRC24_POLY, init);
     for (byte, channel) in out.payload[..n]
         .iter_mut()
         .zip(bits[..n * 8].as_chunks::<8>().0.iter())
     {
-        *byte = 0;
-        for (i, b) in channel.iter().enumerate() {
-            let value = (b & 1) ^ white.bit();
+        let plain = channel.map(|bit| {
+            let value = (bit & 1) ^ white.bit();
             c.bit(value);
-            *byte |= value << i;
-        }
+            value
+        });
+        *byte = bits_to_u32(&plain) as u8;
     }
     let mut check = [0; 24];
     crc_bits(c.state, &mut check);
@@ -439,7 +439,7 @@ pub fn decode_broadcast(bits: &[u8], seed: u8, sync: &[u8; 32], out: &mut Frame)
     if !bits[..32].iter().zip(sync).all(|(a, b)| a & 1 == b & 1) {
         return Status::SyncMismatch;
     }
-    out.crc12_init = (bits_to_u32(sync) & 0xfff) as u16;
+    out.crc12_init = crc12_init(sync);
     let mut white = White::new(seed);
     let h = header(&bits[32..64], &mut white);
     out.broadcast_type = bits_to_u32(&h[..3]) as u8;
@@ -456,7 +456,7 @@ pub fn decode_broadcast(bits: &[u8], seed: u8, sync: &[u8; 32], out: &mut Frame)
     if bits.len() < needed {
         return Status::NeedMore;
     }
-    body(&bits[64..needed], &mut white, 0x555555, out)
+    body(&bits[64..needed], &mut white, BROADCAST_CRC_INIT, out)
 }
 pub fn decode_connect_config(bits: &[u8], config: &Config, out: &mut Frame) -> Status {
     if !config.valid() {
@@ -477,7 +477,7 @@ pub fn decode_connect_config(bits: &[u8], config: &Config, out: &mut Frame) -> S
     if bits[..32] != sync {
         return Status::SyncMismatch;
     }
-    out.crc12_init = (bits_to_u32(&sync) & 0xfff) as u16;
+    out.crc12_init = crc12_init(&sync);
     let mut white = White::new(config.white_seed);
     let h = header(&bits[32..64], &mut white);
     if !header_ok(&h, out.crc12_init) {
@@ -515,7 +515,7 @@ pub fn decode_connect(bits: &[u8], sync: &[u8; 32], out: &mut Frame) -> Status {
     if !bits[..32].iter().zip(sync).all(|(a, b)| a & 1 == b & 1) {
         return Status::SyncMismatch;
     }
-    out.crc12_init = (bits_to_u32(sync) & 0xfff) as u16;
+    out.crc12_init = crc12_init(sync);
     let found = (0..128).find_map(|seed| {
         let h = header(&bits[32..64], &mut White::new(seed));
         header_ok(&h, out.crc12_init).then_some((seed, h))

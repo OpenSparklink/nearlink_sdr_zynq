@@ -195,28 +195,13 @@ pub unsafe extern "C" fn pl_g_svc_cal_fresh(ctx: *mut c_void, sample: i64, ttl: 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pl_g_peer_observe(p: *mut a::pl_g_app, nominal: i64, anchor: i64) {
     unsafe {
-        let c = &raw mut (*p).peer_clock;
-        let applied = (*c).offset;
-        let limited = (*c).slew_limited;
-        if e::sle_peer_clock_observe(
-            c.cast(),
+        if crate::pl_connection_rate::observe_peer!(
+            p,
             nominal,
             anchor,
-            i64::from(a::PL_WINDOW_US) * 4,
-            (*p).peer_bound,
-            8,
-            (*p).peer_tracking,
-        ) != 0
-        {
-            return;
-        }
-        (*p).peer_pending = 1;
-        let n = (*p).active;
-        if !n.is_null() {
-            (*n).peer_error = anchor - nominal - applied;
-            (*n).peer_error_valid = 1;
-            (*n).peer_offset_next = (*c).offset;
-            (*n).peer_slew_limited = i32::from((*c).slew_limited != limited);
+            i64::from(a::PL_WINDOW_US) * 4
+        ) {
+            (*p).peer_pending = 1;
         }
     }
 }
@@ -229,29 +214,7 @@ pub unsafe extern "C" fn pl_g_peer_summary(p: *mut a::pl_g_app) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pl_g_cal_refresh(p: *mut a::pl_g_app, tx: i64, rx: i64) -> i32 {
-    unsafe {
-        let error = rx - tx - (*p).cal.offset;
-        if (*p).cal_refreshes == 0 && (*p).cal_drifts == 0 {
-            (*p).cal_self_min = error;
-            (*p).cal_self_max = error;
-        }
-        (*p).cal_self_min = (*p).cal_self_min.min(error);
-        (*p).cal_self_max = (*p).cal_self_max.max(error);
-        if crate::pl_connection_rate::calibrate(
-            &mut *(&raw mut (*p).r).cast(),
-            &mut *(&raw mut (*p).cal).cast(),
-            tx,
-            rx,
-        ) != e::radio_result_RADIO_OK as i32
-        {
-            (*p).cal_drifts += 1;
-            (*p).g.reason = c"calibration_drift".as_ptr();
-            return -1;
-        }
-        (*p).cal_refreshes += 1;
-        (*p).cal_refresh_last = rx;
-        0
-    }
+    unsafe { crate::pl_connection_rate::refresh_cal!(p, &raw mut (*p).r, tx, rx, (*p).g.reason) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pl_g_svc_access_lead(ctx: *mut c_void) -> i64 {

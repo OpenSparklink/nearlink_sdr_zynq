@@ -2,12 +2,45 @@
 
 //! Common startup and verified restoration for the PL G and T programs.
 use core::ffi::{c_char, c_void};
-use sle_crypto::{pl_abi as a, runtime_abi as os};
+use sle_crypto::{pl_abi as a, pl_terminal_abi as terminal, runtime_abi as os};
 
 use crate::{
     iio::{sle_iio_realtime, sle_iio_restore_all, sle_iio_restore_all_checked},
     pl_radio::{sle_radio_pl_io_close, sle_radio_pl_io_open},
 };
+
+pub(super) const TERMINAL_DEFAULTS: terminal::pl_t_options = terminal::pl_t_options {
+    local: [0xc2, 0x53, 0x4c, 0x45, 0, 0x20],
+    seconds: 60,
+    connect_seconds: 30,
+    hold_seconds: 6,
+    tx_lead_us: 400,
+    rx_gain_db: 20,
+    access_response_us: terminal::T_RSP_US as i32,
+    tx_gain: c"-10".as_ptr(),
+    prepare_us: 1000,
+    fire_us: 400,
+    guard_us: 100,
+    recover_us: 4500,
+    diag_events: -1,
+    cpu: 1,
+    fifo_prio: 80,
+    // This C ABI options record consists only of integers and nullable pointers.
+    ..unsafe { core::mem::zeroed() }
+};
+
+pub(super) unsafe fn bounded(s: *const c_char, base: i32, low: i32, high: i32) -> Option<i32> {
+    unsafe {
+        let mut end = core::ptr::null_mut();
+        *os::__errno_location() = 0;
+        let n = os::strtoll(s, &mut end, base);
+        (*os::__errno_location() == 0
+            && end.cast_const() != s
+            && *end == 0
+            && (i64::from(low)..=i64::from(high)).contains(&n))
+        .then_some(n as i32)
+    }
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sle_pl_node_start(

@@ -13,6 +13,9 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+RX_HEADERS = tuple(
+    Path(__file__).with_name(name) for name in ("rx_tb_ports.svh", "axi_tb_tasks.svh")
+)
 RTL = ROOT / "gateware/rtl/phy"
 CONTROL = RTL.parent / "control"
 PHY = ROOT / "software/controller/phy"
@@ -97,19 +100,23 @@ class Runner:
             )
         return text
 
-    def compile(self, top, sources, *, parameters=None, flags=(), roms=False, strict=False):
+    def compile(
+        self, top, sources, *, headers=(), parameters=None, flags=(), roms=False, strict=False
+    ):
         """Key on ordered sources and elaboration options. Plusargs belong to simulate()."""
         if roms:
             for rom in ROMS:
                 shutil.copyfile(rom, self.out / rom.name)
         params = [f"-P{top}.{k}={v}" for k, v in sorted((parameters or {}).items())]
         sources = [Path(p).resolve() for p in sources]
+        headers = [Path(p).resolve() for p in headers]
+        flags = [*flags, *(f"-I{folder}" for folder in dict.fromkeys(p.parent for p in headers))]
         key = (
             top,
             tuple(params),
             tuple(flags),
             strict,
-            tuple((p, hashlib.sha256(p.read_bytes()).digest()) for p in sources),
+            tuple((p, hashlib.sha256(p.read_bytes()).digest()) for p in [*sources, *headers]),
         )
         if key not in self._images:
             label = f"compile-{top}-{len(self._images)}"

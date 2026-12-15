@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* G-role WS63 Just Works / AC2-AC2-HA2-KE2, frame types 1/2 only.
- * Evidence: logs/p2-20260925/gbt46803-2/part-I-ch7-security.md, §§6,9.
+ * See GB/T 46803.2 Chapter 7 and the pairing vectors in
+ * verification/software/sle-stack/staging/test_sle_pair.c.
  *
  * WS63 interoperable profile (PAIRING RF validation, 2026-09-27):
  * - P-256 X/Y, DH x and MAC addresses use little-endian wire byte strings.

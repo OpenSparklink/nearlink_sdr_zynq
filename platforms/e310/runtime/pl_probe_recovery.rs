@@ -4,6 +4,7 @@
 //! No EVENT or FIRE is issued here. Failures retain the binding for explicit
 //! recovery; disposal happens only after the caller proves object identity.
 use crate::{
+    pl_probe_stimulus::{PROTO, errno, open_probe, probe_backend, start_context},
     pl_radio::{cmd, mono_ns},
     pl_receipts::{
         sle_io_header, sle_io_retained_control, sle_io_retained_fetch_request, sle_io_transfer,
@@ -19,11 +20,6 @@ use sle_crypto::{pl_abi as a, runtime_abi as os};
 unsafe extern "C" {
     fn memcmp(left: *const c_void, right: *const c_void, n: usize) -> i32;
 }
-const PROTO: i32 = -(a::EPROTO as i32);
-fn errno() -> i32 {
-    unsafe { *os::__errno_location() }
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn poll_events(fd: i32, timeout_ms: i32) -> i32 {
     unsafe {
@@ -434,46 +430,34 @@ unsafe fn print_latency_stats(label: &core::ffi::CStr, samples: &mut [u64]) {
     }
 }
 
+macro_rules! check_probe {
+    ($fd:ident, $call:expr, $step:expr) => {{
+        let rc = $call;
+        if rc != 0 {
+            return recovery_fail($fd, $step.as_ptr(), rc);
+        }
+    }};
+}
+
 // TODO(HIL): measure actual E310 handoff/retire worst-case bounds on board and
 // feed observed maxima into sle_controller::schedule::Overhead.
 pub(super) unsafe fn schedule_latency_check(path: *const c_char) -> i32 {
     const SAMPLES: usize = 64;
     unsafe {
-        let fd = crate::pl_probe_stimulus::open(path);
-        if fd < 0 {
-            return -errno();
-        }
-        macro_rules! check {
-            ($call:expr,$step:expr) => {{
-                let rc = $call;
-                if rc != 0 {
-                    return recovery_fail(fd, $step.as_ptr(), rc);
-                }
-            }};
-        }
-        let mut tx = a::pl_io_phy_tx_load {
-            flags: a::PL_IO_PHY_TX_CONNECT,
-            lid: 0x66a275,
-            crc_init: 0x123456,
-            ..Default::default()
+        let (fd, tx) = match open_probe(path, c"start") {
+            Ok(pair) => pair,
+            Err(e) => return e,
         };
-        check!(
-            crate::pl_probe_stimulus::probe_start(fd, &mut tx.epoch),
-            c"start"
-        );
-        let mut b = a::sle_io_backend {
-            selected: 1,
-            event_selected: 1,
-            retained: 1,
-            ..Default::default()
-        };
-        check!(crate::pl_objects::sle_io_bind(fd, &mut b, &tx), c"bind");
+        let mut b = probe_backend();
+        check_probe!(fd, crate::pl_objects::sle_io_bind(fd, &mut b, &tx), c"bind");
         let mut current = 0u32;
-        check!(
+        check_probe!(
+            fd,
             slot_status(fd, &b, Some(current)).err().unwrap_or(0),
             c"select_initial"
         );
-        check!(
+        check_probe!(
+            fd,
             await_slot_bounded(fd, &b, current, false)
                 .err()
                 .unwrap_or(0),
@@ -522,7 +506,8 @@ pub(super) unsafe fn schedule_latency_check(path: *const c_char) -> i32 {
             b.next_id += 1;
             let id = b.next_id;
             let t_ctx0 = mono_ns();
-            check!(
+            check_probe!(
+                fd,
                 identity_object(fd, &mut b, &tx, id, connection, false),
                 c"latency_context"
             );
@@ -541,7 +526,8 @@ pub(super) unsafe fn schedule_latency_check(path: *const c_char) -> i32 {
             }
 
             let t_ret0 = mono_ns();
-            check!(
+            check_probe!(
+                fd,
                 crate::pl_session::sle_io_release_object(fd, &mut b, a::SLIO_CONTEXT, id),
                 c"latency_release"
             );
@@ -559,7 +545,7 @@ pub(super) unsafe fn schedule_latency_check(path: *const c_char) -> i32 {
             current = next;
         }
 
-        check!(sle_io_end(fd, &mut b), c"end_session");
+        check_probe!(fd, sle_io_end(fd, &mut b), c"end_session");
         let rc = crate::pl_probe_objects::stop_close(fd);
         if rc == 0 {
             print_latency_stats(c"idle_handoff", &mut idle_handoff);
@@ -628,38 +614,15 @@ unsafe fn identity_object(
 
 pub(super) unsafe fn slot_identity_check(path: *const c_char, reassign: bool) -> i32 {
     unsafe {
-        let fd = crate::pl_probe_stimulus::open(path);
-        if fd < 0 {
-            return -errno();
-        }
-        macro_rules! check {
-            ($call:expr,$step:expr) => {{
-                let rc = $call;
-                if rc != 0 {
-                    return recovery_fail(fd, $step.as_ptr(), rc);
-                }
-            }};
-        }
-        let mut tx = a::pl_io_phy_tx_load {
-            flags: a::PL_IO_PHY_TX_CONNECT,
-            lid: 0x66a275,
-            crc_init: 0x123456,
-            ..Default::default()
+        let (fd, tx) = match open_probe(path, c"start") {
+            Ok(pair) => pair,
+            Err(e) => return e,
         };
-        check!(
-            crate::pl_probe_stimulus::probe_start(fd, &mut tx.epoch),
-            c"start"
-        );
-        let mut b = a::sle_io_backend {
-            selected: 1,
-            event_selected: 1,
-            retained: 1,
-            ..Default::default()
-        };
+        let mut b = probe_backend();
         let mut first_session = 0;
         for round in 0..3 {
             if round != 1 {
-                check!(crate::pl_objects::sle_io_bind(fd, &mut b, &tx), c"bind");
+                check_probe!(fd, crate::pl_objects::sle_io_bind(fd, &mut b, &tx), c"bind");
                 if b.session == first_session {
                     return recovery_fail(fd, c"fresh_session".as_ptr(), PROTO);
                 }
@@ -667,17 +630,19 @@ pub(super) unsafe fn slot_identity_check(path: *const c_char, reassign: bool) ->
             }
             for visit in 0..8 {
                 let slot = (1 + 3 * visit) % 8;
-                check!(
+                check_probe!(
+                    fd,
                     slot_status(fd, &b, Some(slot)).err().unwrap_or(0),
                     c"select"
                 );
-                check!(await_slot(fd, &b, slot), c"confirmed");
+                check_probe!(fd, await_slot(fd, &b, slot), c"confirmed");
                 let high = if round == 2 { 0x100 + slot } else { slot };
                 let mut connection = (u64::from(high) << 32) | 1;
                 let owner_id = if reassign && round == 1 {
                     b.next_id += 1;
                     let owner = b.next_id;
-                    check!(
+                    check_probe!(
+                        fd,
                         identity_object(fd, &mut b, &tx, owner, connection, false),
                         c"seal_owner"
                     );
@@ -688,12 +653,14 @@ pub(super) unsafe fn slot_identity_check(path: *const c_char, reassign: bool) ->
                 b.next_id += 1;
                 let id = b.next_id;
                 if round == 1 {
-                    check!(
+                    check_probe!(
+                        fd,
                         identity_object(fd, &mut b, &tx, id, connection ^ (1u64 << 32), true),
                         c"wrong_id"
                     );
                     if reassign {
-                        check!(
+                        check_probe!(
+                            fd,
                             crate::pl_session::sle_io_release_object(
                                 fd,
                                 &mut b,
@@ -705,11 +672,13 @@ pub(super) unsafe fn slot_identity_check(path: *const c_char, reassign: bool) ->
                         connection |= 0x80u64 << 32;
                     }
                 }
-                check!(
+                check_probe!(
+                    fd,
                     identity_object(fd, &mut b, &tx, id, connection, false),
                     c"correct_id"
                 );
-                check!(
+                check_probe!(
+                    fd,
                     crate::pl_session::sle_io_release_object(fd, &mut b, a::SLIO_CONTEXT, id),
                     c"release_id"
                 );
@@ -717,7 +686,7 @@ pub(super) unsafe fn slot_identity_check(path: *const c_char, reassign: bool) ->
                            round,b.session,slot,connection,id);
             }
             if round != 0 {
-                check!(sle_io_end(fd, &mut b), c"end_session");
+                check_probe!(fd, sle_io_end(fd, &mut b), c"end_session");
             }
         }
         let rc = crate::pl_probe_objects::stop_close(fd);
@@ -747,23 +716,14 @@ unsafe fn keyed_stop_check(fd: i32) -> Result<(), i32> {
         }
     };
     let mut b = a::sle_io_backend {
-        selected: 1,
-        event_selected: 1,
-        retained: 1,
         rx_lmac: 1,
         tx_lmac: 1,
         resident_lmac: 1,
         ifs_samples: 500,
-        ..Default::default()
-    };
-    let mut tx = a::pl_io_phy_tx_load {
-        flags: a::PL_IO_PHY_TX_CONNECT,
-        lid: 0x66a275,
-        crc_init: 0x123456,
-        ..Default::default()
+        ..probe_backend()
     };
     unsafe {
-        check(crate::pl_probe_stimulus::probe_start(fd, &mut tx.epoch))?;
+        let tx = start_context(fd)?;
         let load = |b: &mut a::sle_io_backend, slot| {
             check(crate::pl_objects::sle_io_bind(fd, b, &tx))?;
             let status = slot_status(fd, b, Some(slot))?;
@@ -849,16 +809,13 @@ pub(super) unsafe fn phy_reconfig_check(path: *const c_char) -> i32 {
             return -errno();
         }
         let mut b = a::sle_io_backend {
-            selected: 1,
-            event_selected: 1,
-            retained: 1,
             rx_lmac: 1,
             tx_lmac: 1,
             sample_scale: 4,
             phy_profile: a::SLIO_EXPERIMENTAL_PHY_2M,
             ifs_samples: 500,
             slot_samples: 500,
-            ..Default::default()
+            ..probe_backend()
         };
         let mut started = false;
         let ft1 = a::pl_io_phy_start2 {
@@ -1022,12 +979,7 @@ unsafe fn retained_owner_probe(
         pl_session::sle_io_caps_bound,
     };
     unsafe {
-        let mut b = a::sle_io_backend {
-            selected: 1,
-            event_selected: 1,
-            retained: 1,
-            ..Default::default()
-        };
+        let mut b = probe_backend();
         let mut caps = a::slio_caps::default();
         let mut stop = a::slio_stop::default();
         let mut held = a::slio_result::default();

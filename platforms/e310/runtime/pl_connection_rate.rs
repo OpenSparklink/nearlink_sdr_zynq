@@ -6,6 +6,65 @@ use sle_crypto::{pl_abi as a, runtime_abi as os};
 
 use crate::{iio, pl_radio::cmd};
 
+// The node bindings have distinct app and event layouts but share these clock fields.
+macro_rules! observe_peer {
+    ($p:ident, $nominal:ident, $anchor:ident, $half:expr) => {{
+        let c = &raw mut (*$p).peer_clock;
+        let applied = (*c).offset;
+        let limited = (*c).slew_limited;
+        if sle_crypto::engine_abi::sle_peer_clock_observe(
+            c.cast(),
+            $nominal,
+            $anchor,
+            $half,
+            (*$p).peer_bound,
+            8,
+            (*$p).peer_tracking,
+        ) == 0
+        {
+            let n = (*$p).active;
+            if !n.is_null() {
+                (*n).peer_error = $anchor - $nominal - applied;
+                (*n).peer_error_valid = 1;
+                (*n).peer_offset_next = (*c).offset;
+                (*n).peer_slew_limited = i32::from((*c).slew_limited != limited);
+            }
+            true
+        } else {
+            false
+        }
+    }};
+}
+pub(super) use observe_peer;
+
+macro_rules! refresh_cal {
+    ($p:ident, $radio:expr, $tx:ident, $rx:ident, $reason:expr) => {{
+        let error = $rx - $tx - (*$p).cal.offset;
+        if (*$p).cal_refreshes == 0 && (*$p).cal_drifts == 0 {
+            (*$p).cal_self_min = error;
+            (*$p).cal_self_max = error;
+        }
+        (*$p).cal_self_min = (*$p).cal_self_min.min(error);
+        (*$p).cal_self_max = (*$p).cal_self_max.max(error);
+        if $crate::pl_connection_rate::calibrate(
+            &mut *($radio).cast(),
+            &mut *(&raw mut (*$p).cal).cast(),
+            $tx,
+            $rx,
+        ) != sle_crypto::engine_abi::radio_result_RADIO_OK as i32
+        {
+            (*$p).cal_drifts += 1;
+            $reason = c"calibration_drift".as_ptr();
+            -1
+        } else {
+            (*$p).cal_refreshes += 1;
+            (*$p).cal_refresh_last = $rx;
+            0
+        }
+    }};
+}
+pub(super) use refresh_cal;
+
 pub(super) fn logical(r: &a::sle_radio_pl_io, hw: i64) -> i64 {
     hw.div_euclid(i64::from(r.io_backend.sample_scale.max(1))) - r.logical_bias
 }

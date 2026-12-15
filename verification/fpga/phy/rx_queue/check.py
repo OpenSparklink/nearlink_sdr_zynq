@@ -14,7 +14,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import Runner, workspace, hashes
+import frame_helpers
+from sim_runner import RX_HEADERS, Runner, workspace, hashes
 
 PHY = (
     "sle_phy_lag1.v",
@@ -32,24 +33,6 @@ def vectors(out):
     These are not RF/GFSK or performance acceptance waveforms.
     """
 
-    def rem(n, polynomial):
-        while n.bit_length() >= polynomial.bit_length():
-            n ^= polynomial << (n.bit_length() - polynomial.bit_length())
-        return n
-
-    def low(n, width):
-        return [(n >> j) & 1 for j in range(width)]
-
-    def crc(bits, width, polynomial, initial):
-        message = 0
-        for b in bits:
-            message = (message << 1) | b
-        residue = rem(
-            ((initial & ((1 << width) - 1)) << len(bits)) ^ (message << width),
-            (1 << width) | polynomial,
-        )
-        return low(residue, width)[::-1]
-
     rows = []
     cases = (
         (1, 256, True),
@@ -60,32 +43,10 @@ def vectors(out):
         (6, 19, True),
     )
     for ident, length, conn in cases:
-        if conn:
-            a = (0x66A275 << 2) | 1
-            code = a | (rem(a << 5, 0x25) << 26)
-            r, sync = 31, 0
-            for j in range(31):
-                sync |= (((code >> j) & 1) ^ ((r >> 4) & 1)) << j
-                r = ((r << 1) & 31) | (((r >> 1) ^ (r >> 4)) & 1)
-        else:
-            sync = 0x5A2BDA62
-        info = (length << 9) | 0x6A if conn else (length << 12) | 3
         payload = bytes(
             ((73 * j) ^ (j >> 3) ^ (j >> 8) ^ (ident * 29) ^ 0x5A) & 255 for j in range(length)
         )
-        header = low(info, 20)
-        body = [b for byte in payload for b in low(byte, 8)]
-        plain = (
-            header
-            + crc(header, 12, 0x80F, sync & 0xFFF)
-            + body
-            + crc(body, 24, 0x65B, 0xA1551234 if conn else 0x555555)
-        )
-        seed = 77
-        bits, r = low(sync, 32), seed
-        for bit in plain:
-            bits.append(bit ^ ((r >> 6) & 1))
-            r = ((r << 1) & 127) ^ (0x11 if r & 64 else 0)
+        bits = frame_helpers.frame_bits(payload, conn)
         # 16-point constant-envelope CPFSK: +/-pi/8 per sample (four samples
         # per symbol, eight for 2M at 16 MS/s). Prime the actual three-tap front end before sync.
         iq, quadrant = [(10000, 0)] * 16, 0
@@ -143,7 +104,11 @@ def check(args, out):
         ROOT / "gateware/rtl/control/sle_pl_io_epoch_observer.v",
     ]
     sources += [ROOT / "gateware/rtl/phy" / n for n in PHY]
-    inputs = list(dict.fromkeys([*sources, unit, integration, Path(__file__)]))
+    inputs = list(
+        dict.fromkeys(
+            [*sources, unit, integration, *RX_HEADERS, Path(frame_helpers.__file__), Path(__file__)]
+        )
+    )
     lmac = [
         ROOT / "gateware/rtl/phy" / name
         for name in (
@@ -227,7 +192,12 @@ def check(args, out):
             (integration, "retain-control", "PASS_RX_RETAIN_CONTROL", sources),
         ):
             params = {"UNBOUND_RX": 1} if label == "unbound" else {}
-            image = sim.compile(bench.stem, [bench, *rtl, *lmac], parameters=params)
+            image = sim.compile(
+                bench.stem,
+                [bench, *rtl, *lmac],
+                parameters=params,
+                headers=RX_HEADERS if bench == integration else (),
+            )
             retained = sim.simulate(image, "+DIR=" + str(out), label=label)
             markers = re.findall(rf"^{success} checks=(\d+) cycles=(\d+)$", retained, re.M)
             if len(markers) != 1 or int(markers[0][0]) <= 0:

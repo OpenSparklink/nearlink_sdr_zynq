@@ -67,7 +67,7 @@ typedef struct {
     uint8_t reduction; /* present only in 0x001A; absent fields stored as zero */
 } sle_ll_power;
 
-/* Shared 27-byte body, GB/T 46803.2 part-G-ch6.3a.md Tables 77-80.
+/* Shared 27-byte body, GB/T 46803.2 §6.3 Tables 77-80.
  * Defined here so the existing request record can snapshot peer values;
  * its wire codecs and schedule chooser are declared in sle_link.h. */
 typedef struct {

@@ -3569,157 +3569,21 @@ module tb_transport_payload;
   wire [1:0] bresp, rresp;
   wire [31:0] rdata;
   sle_pl_io_rx_control dut (
-      .s_axi_aclk(cpuclk),
-      .s_axi_aresetn(psresetn),
-      .s_axi_awaddr(awaddr),
-      .s_axi_awvalid(awvalid),
-      .s_axi_awready(awready),
-      .s_axi_wdata(wdata),
-      .s_axi_wstrb(wstrb),
-      .s_axi_wvalid(wvalid),
-      .s_axi_wready(wready),
-      .s_axi_bresp(bresp),
-      .s_axi_bvalid(bvalid),
-      .s_axi_bready(bready),
-      .s_axi_araddr(araddr),
-      .s_axi_arvalid(arvalid),
-      .s_axi_arready(arready),
-      .s_axi_rdata(rdata),
-      .s_axi_rresp(rresp),
-      .s_axi_rvalid(rvalid),
-      .s_axi_rready(rready),
-      .l_clk(lclk),
-      .raw_adc_reset(raw_reset),
-      .actual_enable_mask(mask),
-      .fir_active(fir),
-      .valid_i(vi),
-      .valid_q(vq),
-      .data_i(di),
-      .data_q(dq)
+      `include "rx_tb_ports.svh"
   );
-  integer input_fd, output_fd, got, ii, qq, feed_index = 0, current_index = 0;
-  reg feed = 0, word_active = 0;
+  `include "axi_tb_tasks.svh"
+  integer output_fd, j;
+  string output_name;
   reg [63:0] feed_origin;
-  string input_name, output_name;
-  always @(negedge lclk) begin
-    phase = ~phase;
-    vi = phase;
-    vq = phase;
-    word_active = 0;
-    if (phase) begin
-      if (feed) begin
-        got = $fscanf(input_fd, "%d %d\n", ii, qq);
-        if (got == 2) begin
-          di = ii;
-          dq = qq;
-          current_index = feed_index;
-          feed_index = feed_index + 1;
-          word_active = 1;
-        end else begin
-          if (got != -1) $fatal(1, "bad IQ input");
-          feed = 0;
-          di   = 0;
-          dq   = 0;
-        end
-      end else begin
-        di = 0;
-        dq = 0;
-      end
-    end
-  end
+  reg [767:0] old_snapshot;
   always @(posedge lclk) begin
     if (word_active && vi && current_index == 0)
       feed_origin = dut.observation_pairs_src - dut.source_base;
   end
-  integer seq = 0, checks = 0, cycles = 0, n, j;
-  reg [31:0] value, ack;
-  reg [767:0] old_snapshot;
   always @(posedge cpuclk) begin
     cycles <= cycles + 1;
     if (cycles > 12000000) $fatal(1, "bounded timeout");
   end
-  task check(input bit okay, input string why);
-    begin
-      checks = checks + 1;
-      if (okay !== 1'b1) $fatal(1, "%s", why);
-    end
-  endtask
-  task wr(input [11:0] addr, input [31:0] data, input [1:0] expected);
-    begin
-      @(negedge cpuclk);
-      awaddr  = addr;
-      wdata   = data;
-      awvalid = 1;
-      wvalid  = 0;
-      bready  = 0;
-      do @(posedge cpuclk); while (!awready);
-      @(negedge cpuclk);
-      awvalid = 0;
-      wvalid  = 1;
-      do @(posedge cpuclk); while (!wready);
-      @(negedge cpuclk);
-      wvalid = 0;
-      while (!bvalid) @(negedge cpuclk);
-      check(bresp == expected, "write response");
-      bready = 1;
-      @(negedge cpuclk);
-      bready = 0;
-    end
-  endtask
-  task rd(input [11:0] addr, output [31:0] data);
-    begin
-      @(negedge cpuclk);
-      araddr  = addr;
-      arvalid = 1;
-      rready  = 0;
-      do @(posedge cpuclk); while (!arready);
-      @(negedge cpuclk);
-      arvalid = 0;
-      while (!rvalid) @(negedge cpuclk);
-      check(rresp == 0, "read response");
-      data = rdata;
-      repeat (2) begin
-        @(negedge cpuclk);
-        check(rvalid && rdata == data, "held read response");
-      end
-      rready = 1;
-      @(negedge cpuclk);
-      rready = 0;
-    end
-  endtask
-  task cmd(input integer op, input integer result);
-    reg previous_owner;
-    begin
-      previous_owner = dut.owner_epoch_valid_cpu;
-      seq = seq + 1;
-      wr(12'h010, (seq << 8) | op, 0);
-      if (op == 1 || op == 2 || op == 3)
-        check(!dut.owner_epoch_valid_cpu, "ownership-changing command revokes TX while pending");
-      if (op == 7 && previous_owner)
-        check(dut.owner_epoch_valid_cpu, "ordinary PHY_READ does not revoke TX ownership");
-      value = 1;
-      n = 0;
-      while (value[0] && n < 30000) begin
-        rd(8, value);
-        n = n + 1;
-      end
-      check(!value[0], "command completed");
-      rd(12, ack);
-      check(ack == ((seq << 8) | result), "matching ACK/result");
-    end
-  endtask
-  task waveform;
-    begin
-      input_fd = $fopen(input_name, "r");
-      if (!input_fd) $fatal(1, "open IQ");
-      feed_index = 0;
-      feed = 1;
-      while (feed) @(negedge cpuclk);
-      $fclose(input_fd);
-      // Allow the parser and queue to finish even a 2047-byte copy.
-      repeat (5000) @(negedge lclk);
-    end
-  endtask
   string vector_dir;
   integer source_cycles = 0, writes = 0, pops = 0, total_pops = 0, last_write = -1;
   integer copy_length = 0, epoch = 900, case_id = 0;
@@ -3831,7 +3695,7 @@ module tb_transport_payload;
   task send_case(input integer id);
     begin
       input_name = $sformatf("%s/iq-%0d.txt", vector_dir, id);
-      waveform();
+      waveform(5000);
     end
   endtask
   task verify_window(input integer length, input integer flags);
