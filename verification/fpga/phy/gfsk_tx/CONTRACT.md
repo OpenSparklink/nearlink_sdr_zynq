@@ -2,7 +2,7 @@
 
 # FT1 hardware GFSK transmitter
 
-`gateware/rtl/phy/sle_phy_gfsk_tx.v` converts preloaded chronological encoded frame bits
+`gateware/rtl/phy/ft1/sle_phy_gfsk_tx.v` converts preloaded chronological encoded frame bits
 to signed IQ. The E310 frame chain latches the requested profile on accepted FIRE.
 The same Gaussian phase accumulator, sine ROM and envelope datapath serve all profiles.
 
@@ -104,7 +104,7 @@ in the simulation use the actual ADI FIFO and one DAC take every 62.5 ns.
 
 ## Generated artifacts and finite comparison
 
-`gen_rom.py` produces these original local mathematical tables in `gateware/rtl/phy/`:
+`gen_rom.py` produces these original local mathematical tables in `gateware/rtl/phy/ft1/`:
 
 - `gfsk_dphase.mem`: 1024 x 32 bits, 960 active addresses.
 - `gfsk_sine.mem`: 4096 x 16 bits (quarter wave), two synchronous read ports.

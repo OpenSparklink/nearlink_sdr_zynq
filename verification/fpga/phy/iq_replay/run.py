@@ -14,11 +14,11 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import ROOT, Runner, workspace, oracle_inputs
+from sim_runner import Runner, workspace, oracle_inputs, phy_file
 from model import channel, payload as fixture_payload, validate_events, validate_deliveries
 
 RX = [
-    ROOT / "gateware/rtl/phy" / name
+    phy_file(name)
     for name in (
         "sle_phy_lag1.v",
         "sle_phy_fm_discriminator.v",

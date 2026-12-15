@@ -223,7 +223,7 @@ seven-core-clock maximum output interval remains the implementation target.
 
 ## DAC stream transport
 
-The [DAC stream](../../../../gateware/rtl/phy/sle_phy_dac_stream.v) accepts one job at a time. The first qualified `dac_take` is the digital transmit observation. Analog settling and RF silence require independent measurements.
+The [DAC stream](../../../../gateware/rtl/phy/tx_dac/sle_phy_dac_stream.v) accepts one job at a time. The first qualified `dac_take` is the digital transmit observation. Analog settling and RF silence require independent measurements.
 
 ### Interface and identity
 

@@ -37,7 +37,7 @@ def main():
     library = a.hdl_library.resolve()
     out = a.out.resolve()
     sources = [
-        ROOT / "gateware/rtl/phy/sle_phy_dac_hold.v",
+        ROOT / "gateware/rtl/phy/tx_dac/sle_phy_dac_hold.v",
         HERE / "tb_dac_hold.sv",
         Path(__file__),
     ]

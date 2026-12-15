@@ -10,7 +10,7 @@ from polar_oracle import encode, information_mask, recover
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import RTL, Runner, workspace
+from sim_runner import RTL, Runner, workspace, phy_file
 
 SIZES = ((64, 40), (64, 48), (64, 19), (64, 45), (128, 90), (256, 189), (512, 382), (1024, 768))
 
@@ -62,8 +62,8 @@ def main():
         image = sim.compile(
             "tb_polar_sc",
             [
-                args.rtl_dir / "sle_phy_polar_sc.v",
-                args.rtl_dir / "sle_phy_polar_rank.v",
+                phy_file("sle_phy_polar_sc.v", args.rtl_dir),
+                phy_file("sle_phy_polar_rank.v", args.rtl_dir),
                 HERE / "tb_polar_sc.sv",
             ],
         )

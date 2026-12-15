@@ -11,10 +11,10 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import ROOT, Runner, workspace, hashes
+from sim_runner import Runner, workspace, hashes, phy_file
 
-RTL = ROOT / "gateware/rtl/phy/sle_phy_fm_discriminator.v"
-LEAF = RTL.with_name("sle_phy_lag1.v")
+RTL = phy_file("sle_phy_fm_discriminator.v")
+LEAF = phy_file("sle_phy_lag1.v")
 TB = HERE / "tb_discriminator.sv"
 MAX = (1 << 64) - 1
 

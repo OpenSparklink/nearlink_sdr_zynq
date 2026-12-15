@@ -19,7 +19,7 @@ BUILD=build-support/fpga/pl_io/board-build
 OUT=local/build/pl_io-board-build-ft2
 
 python3 -B "$BUILD/integrate.py" --out "$OUT" --baseline "$BASELINE" \
-  --control gateware/rtl/control/sle_pl_io_rx_control.v \
+  --control gateware/rtl/control/rx_control/sle_pl_io_rx_control.v \
   --cdc gateware/rtl/control/constraints.tcl \
   --secure-aes8-source "$AES8" --ft2-link \
   --vcxo-clock --vcxo-manifest gateware/clocking/vcxo/manifest.json
@@ -28,6 +28,8 @@ python3 -B "$BUILD/run.py" --out "$OUT" --prepared --dry-run
 
 集成脚本自动调用 [prepare.py](../ant/prepare.py) 和 [audit.py](../ant/audit.py)，
 按[源文件清单](../reset/baseline-sha256.json)校验输入，仅在副本内修改设计。
+[路径解析器](../../rtl_paths.py) 在控制和 PHY 源码树内按文件名递归查找，遇到缺失或重名文件即报错。
+集成后的 `library/sle_pl_io_rx_control/` 和 `library/sle_io_transport/` 仍平铺存放 IP 源文件。
 [板级哈希](../../../../platforms/e310/fpga/ant/e310-baseline-sha256.json)约束顶层和引脚文件。
 默认 FCLK0 周期为 10 ns。`--vcxo-clock` 添加 40 MHz 输入时钟约束，
 `--vcxo-manifest` 校验并安装 [VCXO 源码和 CDC 约束](../../../../gateware/clocking/vcxo/manifest.json)。

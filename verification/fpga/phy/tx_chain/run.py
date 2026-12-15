@@ -8,7 +8,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import RTL, Runner, workspace
+from sim_runner import Runner, workspace, phy_file
 
 
 def main():
@@ -18,7 +18,7 @@ def main():
     with workspace() as out:
         sim = Runner(out)
         sources = [
-            RTL / f"sle_phy_{name}.v" for name in ("frame_tx_bits", "gfsk_tx", "tx_frame_chain")
+            phy_file(f"sle_phy_{name}.v") for name in ("frame_tx_bits", "gfsk_tx", "tx_frame_chain")
         ]
         for dual in (0, 1):
             image = sim.compile(

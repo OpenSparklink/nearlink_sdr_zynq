@@ -12,7 +12,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import Runner, workspace, hashes, oracle_inputs, ROMS, RTL, PHY
+from sim_runner import Runner, workspace, hashes, oracle_inputs, ROMS, PHY, phy_file
 
 
 def remainder(n, polynomial):
@@ -74,8 +74,8 @@ def check(out):
         HERE / "oracle.c",
         HERE / "tb_frame_tx.sv",
         HERE.parent / "gfsk_tx/tb_wave_capacity.sv",
-        RTL / "sle_phy_frame_tx_bits.v",
-        RTL / "sle_phy_gfsk_tx.v",
+        phy_file("sle_phy_frame_tx_bits.v"),
+        phy_file("sle_phy_gfsk_tx.v"),
         *oracle_inputs(),
         PHY / "sle_phy.h",
         PHY / "sle_gfsk.h",
@@ -103,7 +103,7 @@ def check(out):
                 raise RuntimeError(f"C/GF(2) frame mismatch: {name}")
         (out / "cases.txt").write_text(manifest)
         image = sim.compile(
-            "tb_frame_tx", [HERE / "tb_frame_tx.sv", RTL / "sle_phy_frame_tx_bits.v"]
+            "tb_frame_tx", [HERE / "tb_frame_tx.sv", phy_file("sle_phy_frame_tx_bits.v")]
         )
         log = sim.simulate(image)
         m = re.search(r"RESULT frame_tx cycles=(\d+) transactions=(\d+) bits=(\d+)", log)
@@ -115,7 +115,7 @@ def check(out):
         for name, capacity, nbits in [("gfsk_tx", 4096, 184), ("gfsk_tx_long", 16472, 16472)]:
             image = sim.compile(
                 "tb_wave_capacity",
-                [HERE.parent / "gfsk_tx/tb_wave_capacity.sv", RTL / "sle_phy_gfsk_tx.v"],
+                [HERE.parent / "gfsk_tx/tb_wave_capacity.sv", phy_file("sle_phy_gfsk_tx.v")],
                 parameters={"MAX_BITS": capacity, "N_BITS": nbits},
                 roms=True,
             )

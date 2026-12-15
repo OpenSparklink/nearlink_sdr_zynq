@@ -13,7 +13,7 @@ from scipy import signal
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import ROOT as root, Runner
+from sim_runner import ROOT as root, Runner, phy_file
 
 sys.path[:0] = [
     str(root / "verification/software/sle-stack/phy"),
@@ -132,8 +132,8 @@ def compile_and_check_lengths(args, extended):
     ]
     image = args.work / ("tx_wide" if extended else "tx")
     sources = [
-        *(args.rtl / name for name in design),
-        root / "gateware/rtl/phy/sle_phy_polar_rank.v",
+        *(phy_file(name, args.rtl) for name in design),
+        phy_file("sle_phy_polar_rank.v"),
     ]
     if args.simulator == "iverilog":
         image = args.runner.compile(

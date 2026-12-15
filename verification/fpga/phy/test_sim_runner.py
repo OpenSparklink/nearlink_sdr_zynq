@@ -8,10 +8,23 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sim_runner import ROMS, Runner, workspace
+from sim_runner import CONTROL, ROMS, RTL, Runner, phy_file, workspace
 
 
 class RunnerTest(unittest.TestCase):
+    def test_nested_rtl_lookup(self):
+        with workspace() as tmp:
+            name = "example.v"
+            with self.assertRaisesRegex(FileNotFoundError, name):
+                phy_file(name, tmp)
+            source = tmp / "nested" / "rtl" / name
+            source.parent.mkdir(parents=True)
+            source.touch()
+            self.assertEqual(phy_file(name, tmp), source)
+            (tmp / name).touch()
+            with self.assertRaisesRegex(ValueError, name):
+                phy_file(name, tmp)
+
     def test_temporary_and_retained_output(self):
         with workspace() as tmp:
             with workspace(tmp / "retained") as retained:
@@ -44,7 +57,12 @@ class RunnerTest(unittest.TestCase):
                 """)
             sim = Runner(tmp)
             a = sim.compile("tb", [source], roms=True)
+            argv = sim.commands[0]["argv"]
+            libraries = {Path(argv[i + 1]) for i, arg in enumerate(argv) if arg == "-y"}
+            for root in (CONTROL, RTL):
+                self.assertTrue({p.parent for p in root.rglob("*.v")} <= libraries)
             for rom in ROMS:
+                self.assertEqual(rom.parent, RTL / "ft1")
                 self.assertEqual((tmp / rom.name).read_bytes(), rom.read_bytes())
             for n in (7, 18):
                 self.assertEqual(a, sim.compile("tb", [source]))

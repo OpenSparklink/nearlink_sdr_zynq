@@ -12,7 +12,7 @@ import numpy as np
 def reliability():
     # Recover the standard N=1024 sequence only. An independently checked
     # digest pins it even when the RTL changes. Smaller masks are derived here.
-    table = Path(__file__).resolve().parents[4] / "gateware/rtl/phy/sle_phy_polar_rank.v"
+    table = Path(__file__).resolve().parents[4] / "gateware/rtl/phy/ft2/sle_phy_polar_rank.v"
     words = {
         int(i): int(value, 16)
         for i, value in re.findall(r"8'd(\d+): rank_word = 80'h(\w+);", table.read_text())

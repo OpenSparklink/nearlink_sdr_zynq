@@ -12,6 +12,9 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / 'build-support/fpga'))
+from rtl_paths import control_file, phy_file
+
 sys.path.insert(0, str(ROOT / 'build-support/fpga/pl_io/ant'))
 import board
 from board import DMA_CONTRACT, IRQ_ROUTES, sha
@@ -172,8 +175,7 @@ def stage_io_transport(out, ft2_link, aes8_sources):
         'fastlock',
         'axi_dma',
     ):
-        shutil.copy2(ROOT / 'gateware/rtl/control' / f'sle_io_{name}.v', dest)
-    control = ROOT / 'gateware/rtl/control'
+        shutil.copy2(control_file(f'sle_io_{name}.v'), dest)
     for name in (
         'sle_io_sec_tx.v',
         'sle_io_security.v',
@@ -183,12 +185,11 @@ def stage_io_transport(out, ft2_link, aes8_sources):
         'sle_sec_staging.v',
         'sle_sec_subsystem.v',
     ):
-        shutil.copy2(control / name, dest)
+        shutil.copy2(control_file(name), dest)
     for name in ('aes8', 'cmac', 'kdf', 'key_vault', 'p256_field', 'ecdh_p256', 'drbg', 'trng'):
-        shutil.copy2(ROOT / 'gateware/rtl/phy' / f'sle_sec_{name}.v', dest)
+        shutil.copy2(phy_file(f'sle_sec_{name}.v'), dest)
     for source in aes8_sources:
         shutil.copy2(source, dest)
-    phy = ROOT / 'gateware/rtl/phy'
     for name in (
         'sle_lmac_context_mailbox.v',
         'sle_phy_lmac_tx.v',
@@ -201,12 +202,12 @@ def stage_io_transport(out, ft2_link, aes8_sources):
         'sle_phy_frame_tx_bits.v',
         'sle_phy_tx_frame_chain.v',
         'sle_phy_gfsk_tx.v',
-        'model_generated/lmac_Transition.v',
-        'model_generated/lmac_sle_lmac_offer_control.v',
+        'lmac_Transition.v',
+        'lmac_sle_lmac_offer_control.v',
         *(FT2_TX_RTL if ft2_link else ()),
         *TX_ROM,
     ):
-        shutil.copy2(phy / name, dest)
+        shutil.copy2(phy_file(name), dest)
 
 
 def main():
@@ -427,7 +428,7 @@ def main():
         'sle_lmac_rx_commit.v',
         'sle_lmac_tx_commit.v',
     ):
-        shutil.copy2(ROOT / 'gateware/rtl/phy' / phy_name, dest / phy_name)
+        shutil.copy2(phy_file(phy_name), dest)
     if aes8_manifest:
         for name in (
             'sle_sec_aes8.v',
@@ -440,7 +441,7 @@ def main():
             'sle_sec_queue_crypto.v',
             'sle_sec_rx_packet.v',
         ):
-            shutil.copy2(ROOT / 'gateware/rtl/phy' / name, dest / name)
+            shutil.copy2(phy_file(name), dest)
         for pattern in ('tx_seal_*.v', 'rx_auth_*.v'):
             for source in (ROOT / 'gateware/rtl/control/model_generated').glob(pattern):
                 shutil.copy2(source, dest / source.name)
@@ -455,7 +456,7 @@ def main():
         'sle_pl_io_rx_profile_check.v',
         'sle_pl_io_rx_window_arb.v',
     ):
-        shutil.copy2(ROOT / 'gateware/rtl/control' / name, dest)
+        shutil.copy2(control_file(name), dest)
     shutil.copy2(cdc, out / 'pl_io-ant/control_cdc.tcl')
     bd = out / 'projects/ant/system_bd.tcl'
     s = bd.read_text()
@@ -793,6 +794,7 @@ def main():
             name: sha(ROOT / name)
             for name in (
                 'build-support/fpga/vivado_local.py',
+                'build-support/fpga/rtl_paths.py',
                 'build-support/fpga/pl_io/ant/board.py',
                 'build-support/fpga/pl_io/ant/prepare.py',
                 'build-support/fpga/pl_io/board-build/run.py',

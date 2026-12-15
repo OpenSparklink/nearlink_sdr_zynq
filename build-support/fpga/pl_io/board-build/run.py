@@ -432,7 +432,7 @@ def main():
             p.error('postroute source must have verified results and unchanged inputs')
         manifest = json.loads((source / 'candidate-integration.json').read_text())
         for rel, key in [
-            ('gateware/rtl/control/sle_pl_io_rx_control.v', 'control_sha256'),
+            ('gateware/rtl/control/rx_control/sle_pl_io_rx_control.v', 'control_sha256'),
             ('gateware/rtl/control/constraints.tcl', 'cdc_sha256'),
         ]:
             if sha(ROOT / rel) != manifest[key]:

@@ -2,8 +2,8 @@
 
 # 条件回复与事件所有权
 
-现行硬件路径使用 [Transport](../../../../gateware/rtl/control/sle_io_transport.v)
-和[单执行器](../../../../gateware/rtl/phy/sle_phy_reply_exec.v)。驱动配置
+现行硬件路径使用 [Transport](../../../../gateware/rtl/control/transport/sle_io_transport.v)
+和[单执行器](../../../../gateware/rtl/phy/tx_dac/sle_phy_reply_exec.v)。驱动配置
 窗口、上下文和发射对象，PL 根据实际 RX 和样本时钟提交 DAC 输出。
 
 

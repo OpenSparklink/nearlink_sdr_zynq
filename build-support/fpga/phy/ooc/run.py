@@ -83,7 +83,7 @@ def main():
             ".v",
             ".mem",
         ):
-            parser.error("source must be a gateware/rtl/phy/*.v or *.mem file")
+            parser.error("source must be a .v or .mem file under gateware/rtl/phy/")
         if source.name in before or not re.fullmatch(r"[A-Za-z_0-9]+\.(v|mem)", source.name):
             parser.error("source basenames must be unique safe identifiers")
         digest = sha(source)

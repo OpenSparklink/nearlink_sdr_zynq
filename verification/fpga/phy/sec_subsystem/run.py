@@ -9,7 +9,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import ROOT, RTL, CONTROL, Runner, aes8_sources, workspace
+from sim_runner import ROOT, RTL, CONTROL, Runner, aes8_sources, workspace, control_file, phy_file
 
 # Multiple tops share the queue and seal fixtures. Select each top explicitly.
 BENCH = {
@@ -48,19 +48,22 @@ def check(sim, top, args):
             f"+VECTORS={trace}",
         )
     if top == "tb_sec_trng":
-        return run([RTL / "sle_sec_trng.v"], marker="PASS startup and continuous APT")
+        return run([phy_file("sle_sec_trng.v")], marker="PASS startup and continuous APT")
     if top == "tb_reject_event":
         return run(
-            [RTL / f"sle_phy_{name}.v" for name in ("gfsk_tx", "frame_tx_bits", "tx_frame_chain")],
+            [
+                phy_file(f"sle_phy_{name}.v")
+                for name in ("gfsk_tx", "frame_tx_bits", "tx_frame_chain")
+            ],
             roms=True,
         )
     if top == "tb_tx_wire_erase":
-        return run([RTL / "sle_lmac_tx_wire_cache.v"])
+        return run([phy_file("sle_lmac_tx_wire_cache.v")])
 
     import vectors
 
-    sources = [*aes8_sources(args.aes8_source), RTL / "sle_sec_aes8.v"]
-    ecdh = [RTL / f"sle_sec_{name}.v" for name in ("p256_field", "ecdh_p256", "drbg")]
+    sources = [*aes8_sources(args.aes8_source), phy_file("sle_sec_aes8.v")]
+    ecdh = [phy_file(f"sle_sec_{name}.v") for name in ("p256_field", "ecdh_p256", "drbg")]
     if top == "tb_sec_ecdh":
         vectors.write_ecdh(sim.out)
         return run(
@@ -68,13 +71,13 @@ def check(sim, top, args):
             marker="PASS P-256 ECDH",
         )
     if top in ("tb_sec_kdf", "tb_sec_subsystem"):
-        sources.extend([RTL / "sle_sec_cmac.v", RTL / "sle_sec_kdf.v"])
+        sources.extend([phy_file("sle_sec_cmac.v"), phy_file("sle_sec_kdf.v")])
         if top == "tb_sec_kdf":
             vectors.write_kdf(sim.out)
             return run(sources, marker="PASS command rejection")
-        sources.extend([RTL / "sle_sec_key_vault.v", *ecdh])
+        sources.extend([phy_file("sle_sec_key_vault.v"), *ecdh])
         sources.extend(
-            CONTROL / f"sle_sec_{name}.v"
+            control_file(f"sle_sec_{name}.v")
             for name in ("regs", "dispatch", "aes_arbiter", "staging", "subsystem")
         )
         vectors.write_vectors(sim.out)
@@ -85,7 +88,11 @@ def check(sim, top, args):
         )
 
     sources.extend(
-        [RTL / "sle_sec_aes8_cdc.v", RTL / "sle_sec_ccm_word_ram.v", RTL / "sle_sec_ccm.v"]
+        [
+            phy_file("sle_sec_aes8_cdc.v"),
+            phy_file("sle_sec_ccm_word_ram.v"),
+            phy_file("sle_sec_ccm.v"),
+        ]
     )
     if top in ("tb_aes8_cdc", "tb_ccm_cdc_clear"):
         for reset in (0, 1):
@@ -93,14 +100,16 @@ def check(sim, top, args):
         return
     if top in ("tb_sec_tx_seal", "tb_sec_rx_queue"):
         sources.extend(
-            RTL / f"sle_sec_{name}.v"
+            phy_file(f"sle_sec_{name}.v")
             for name in ("shared_ccm", "tx_seal", "rx_packet", "queue_crypto")
         )
-        sources.extend(sorted(RTL.glob("sle_lmac_*.v")))
+        sources.extend(sorted(RTL.rglob("sle_lmac_*.v")))
         sources.extend(sorted((CONTROL / "model_generated").glob("*.v")))
-        sources.extend(CONTROL / f"sle_io_{name}.v" for name in ("security", "rx_owner", "sec_tx"))
         sources.extend(
-            RTL / f"sle_phy_rx_{name}.v"
+            control_file(f"sle_io_{name}.v") for name in ("security", "rx_owner", "sec_tx")
+        )
+        sources.extend(
+            phy_file(f"sle_phy_rx_{name}.v")
             for name in ("slot_owner", "observation", "payload_store", "frame_queue")
         )
 

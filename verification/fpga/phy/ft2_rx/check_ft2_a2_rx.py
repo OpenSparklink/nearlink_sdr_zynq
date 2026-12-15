@@ -10,7 +10,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import Runner, workspace
+from sim_runner import Runner, workspace, phy_file
 from polar_oracle import encode, segments
 
 SHORT_WIRE = bytes.fromhex("4525c246e09e429d5e978ee275")
@@ -42,7 +42,7 @@ def replay(root, out, tx_replay):
     rtl = root / "gateware/rtl/phy"
     sim = Runner(out)
     sources = [
-        rtl / f"sle_phy_{name}.v"
+        phy_file(f"sle_phy_{name}.v", rtl)
         for name in (
             "ft2_sync",
             "ft2_layout",

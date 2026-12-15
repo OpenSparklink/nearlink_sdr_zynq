@@ -11,7 +11,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import Runner, workspace, hashes, oracle_inputs, RTL, PHY
+from sim_runner import Runner, workspace, hashes, oracle_inputs, PHY, phy_file
 
 
 def remainder(value, polynomial):
@@ -193,7 +193,7 @@ def check(args, out):
     sim = Runner(out)
     bench = HERE / 'tb_frame_rx.sv'
     rtl_sources = [
-        RTL / name
+        phy_file(name)
         for name in (
             'sle_phy_ft1_rx_config.v',
             'sle_phy_rx_publish_arbiter.v',

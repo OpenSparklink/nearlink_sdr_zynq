@@ -4,13 +4,15 @@ E310 的控制面分为 PHY 控制和事件执行两个 AXI-Lite 窗口。驱动
 
 | 入口 | 职责 |
 |---|---|
-| [PHY 控制](sle_pl_io_rx_control.v) · `0x43c10000` | 配置接收、建立 epoch、读回健康和采样时标 |
-| [Transport](sle_io_transport.v) · `0x43c40000` | 处理绑定、调度、事件授权和终态，协调换槽与停止 |
-| [对象 DMA](sle_io_axi_dma.v) | 通过 AXI3 HP1 读取 SQ 与 TX 数据，写回 CQ 与 RX 数据 |
-| [SEC](sle_sec_subsystem.v) · Transport + `0x400` | 按槽验证上下文和句柄，控制片上派生、密钥直提交及擦除 |
-| [换槽](sle_io_context_dispatch.v) 与 [回收](sle_io_retire.v) | 区分目标槽选择、执行完成和引用归还 |
+| [PHY 控制](rx_control/sle_pl_io_rx_control.v) · `0x43c10000` | 配置接收、建立 epoch、读回健康和采样时标 |
+| [Transport](transport/sle_io_transport.v) · `0x43c40000` | 处理绑定、调度、事件授权和终态，协调换槽与停止 |
+| [对象 DMA](transport/sle_io_axi_dma.v) | 通过 AXI3 HP1 读取 SQ 与 TX 数据，写回 CQ 与 RX 数据 |
+| [SEC](sec/sle_sec_subsystem.v) · Transport + `0x400` | 按槽验证上下文和句柄，控制片上派生、密钥直提交及擦除 |
+| [换槽](transport/sle_io_context_dispatch.v) 与 [回收](transport/sle_io_retire.v) | 区分目标槽选择、执行完成和引用归还 |
 
 主机异步接口由驱动实现。寄存器仍按 TAG 和 ACK 匹配，单个 P-256 引擎同时只执行一项工作。
+
+[rx_control](rx_control/) 管理接收窗口和 epoch，[transport](transport/) 负责对象传输和调度，[sec](sec/) 负责安全命令及数据面握手。生成的收发授权状态机保留在 [model_generated](model_generated/)，跨时钟域约束见 [constraints.tcl](constraints.tcl)。
 
 ## PHY 命令与 epoch 观测
 

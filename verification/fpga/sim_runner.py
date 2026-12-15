@@ -16,10 +16,22 @@ ROOT = Path(__file__).resolve().parents[2]
 RX_HEADERS = tuple(
     Path(__file__).with_name(name) for name in ("rx_tb_ports.svh", "axi_tb_tasks.svh")
 )
-RTL = ROOT / "gateware/rtl/phy"
-CONTROL = RTL.parent / "control"
+sys.path.insert(0, str(ROOT / "build-support/fpga"))
+from rtl_paths import CONTROL, PHY_RTL as RTL, control_file, phy_file, rtl_dirs
+
 PHY = ROOT / "software/controller/phy"
-ROMS = tuple(RTL / f"gfsk_{table}.mem" for table in ("dphase", "sine", "envelope"))
+ROMS = tuple(phy_file(f"gfsk_{table}.mem") for table in ("dphase", "sine", "envelope"))
+
+
+def rtl_sources(folders):
+    """Reject ambiguous -y lookups before the simulator can pick the first match."""
+    seen = {}
+    for folder in folders:
+        for source in sorted(folder.glob("*.v")):
+            if source.name in seen:
+                raise ValueError(f"Duplicate RTL file: {seen[source.name]}, {source}")
+            seen[source.name] = source
+            yield source
 
 
 def aes8_sources(directory):
@@ -38,7 +50,7 @@ def oracle_inputs():
     sys.path.insert(0, str(ROOT / "build-support/software/sle-stack"))
     from rust_support import phy_inputs
 
-    return [Path(__file__), *phy_inputs(ROOT)]
+    return [Path(__file__), ROOT / "build-support/fpga/rtl_paths.py", *phy_inputs(ROOT)]
 
 
 def hashes(paths):
@@ -110,13 +122,20 @@ class Runner:
         params = [f"-P{top}.{k}={v}" for k, v in sorted((parameters or {}).items())]
         sources = [Path(p).resolve() for p in sources]
         headers = [Path(p).resolve() for p in headers]
-        flags = [*flags, *(f"-I{folder}" for folder in dict.fromkeys(p.parent for p in headers))]
+        folders = tuple(rtl_dirs())
+        flags = [
+            *flags,
+            *(arg for folder in folders for arg in ("-y", str(folder))),
+            *(f"-I{folder}" for folder in dict.fromkeys(p.parent for p in headers)),
+        ]
+        # Modules loaded through -y can change without changing any explicit source.
+        inputs = [*sources, *headers, *rtl_sources(folders)]
         key = (
             top,
             tuple(params),
             tuple(flags),
             strict,
-            tuple((p, hashlib.sha256(p.read_bytes()).digest()) for p in [*sources, *headers]),
+            tuple((p, hashlib.sha256(p.read_bytes()).digest()) for p in inputs),
         )
         if key not in self._images:
             label = f"compile-{top}-{len(self._images)}"

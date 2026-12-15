@@ -12,7 +12,7 @@ import gen_rom
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import Runner, workspace, hashes, oracle_inputs, ROMS, RTL, PHY
+from sim_runner import Runner, workspace, hashes, oracle_inputs, ROMS, PHY, phy_file
 
 
 def main():
@@ -30,7 +30,7 @@ def check(out):
         HERE / "gen_rom.py",
         HERE.parent / "tx_chain/oracle.c",
         HERE / "tb_gfsk_tx.sv",
-        RTL / "sle_phy_gfsk_tx.v",
+        phy_file("sle_phy_gfsk_tx.v"),
         PHY / "sle_gfsk.h",
         *oracle_inputs(),
         PHY / "sle_phy.h",
@@ -42,12 +42,12 @@ def check(out):
     result = dict(status="FAIL", input_hashes_unchanged=False, cases=[])
     try:
         for name, expected in gen_rom.tables().items():
-            if (RTL / name).read_text() != expected:
+            if phy_file(name).read_text() != expected:
                 raise RuntimeError(f"generated ROM differs: {name}")
         binary = sim.oracle(HERE.parent / "tx_chain/oracle.c")
         sim.run("oracle", [binary, out, "broadcast"])
         image = sim.compile(
-            "tb_gfsk_tx", [HERE / "tb_gfsk_tx.sv", RTL / "sle_phy_gfsk_tx.v"], roms=True
+            "tb_gfsk_tx", [HERE / "tb_gfsk_tx.sv", phy_file("sle_phy_gfsk_tx.v")], roms=True
         )
         stdout = sim.simulate(image)
         match = re.search(

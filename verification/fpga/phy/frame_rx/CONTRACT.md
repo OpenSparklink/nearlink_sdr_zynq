@@ -4,7 +4,7 @@
 
 The RX decoder owns its configuration and partial frame. A sealed frame stays
 immutable until its authorized consumer releases it. Public RESULT/FRAME
-ownership follows the [Transport RTL](../../../../gateware/rtl/control/sle_io_transport.v).
+ownership follows the [Transport RTL](../../../../gateware/rtl/control/transport/sle_io_transport.v).
 
 ## Event, result and transmit observation
 
@@ -136,7 +136,7 @@ The decoder publishes phase candidates; the IQ chain suppresses candidates
 within four samples of its last consumed unique frame in the same segment.
 Its `duplicates` counter clears on any rst/cancel/cfg_load.
 
-The [RX queue](../../../../gateware/rtl/phy/sle_phy_rx_frame_queue.v)
+The [RX queue](../../../../gateware/rtl/phy/rx_queue/sle_phy_rx_frame_queue.v)
 receives the deduplicated output. Candidate capacity, queue slots and
 DMA buffers have separate lifetimes. See [result ownership](../reply/CONTRACT.md)
 for the distinction between accepting an observation, delivering its payload

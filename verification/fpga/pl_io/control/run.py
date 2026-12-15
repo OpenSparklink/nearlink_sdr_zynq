@@ -18,7 +18,17 @@ HERE = Path(__file__).resolve().parent
 FPGA = HERE.parents[1]
 sys.path.insert(0, str(FPGA))
 import frame_helpers
-from sim_runner import RX_HEADERS, CONTROL, RTL, Runner, aes8_sources, hashes, workspace
+from sim_runner import (
+    RX_HEADERS,
+    Runner,
+    aes8_sources,
+    hashes,
+    workspace,
+    control_file,
+    phy_file,
+    rtl_dirs,
+    rtl_sources,
+)
 
 SEC = FPGA / 'phy/sec_subsystem'
 
@@ -35,15 +45,15 @@ RX_QUEUE = [
     'sle_phy_rx_frame_queue.v',
 ]
 RX_CONTROL = [
-    CONTROL / 'sle_pl_io_rx_control.v',
-    CONTROL / 'sle_pl_io_rx_phy_datapath.v',
-    CONTROL / 'sle_pl_io_rx_payload_ram.v',
-    CONTROL / 'sle_pl_io_rx_profile_check.v',
-    CONTROL / 'sle_pl_io_rx_window_arb.v',
+    control_file('sle_pl_io_rx_control.v'),
+    control_file('sle_pl_io_rx_phy_datapath.v'),
+    control_file('sle_pl_io_rx_payload_ram.v'),
+    control_file('sle_pl_io_rx_profile_check.v'),
+    control_file('sle_pl_io_rx_window_arb.v'),
 ]
 TX_PHY = [
-    RTL / 'sle_phy_tx_wave_select.v',
-    RTL / 'sle_phy_reply_tx_history.v',
+    phy_file('sle_phy_tx_wave_select.v'),
+    phy_file('sle_phy_reply_tx_history.v'),
 ]
 PHY = [
     'sle_phy_lag1.v',
@@ -59,10 +69,10 @@ PHY = [
 
 
 def control_check(sim):
-    observer = CONTROL / 'sle_pl_io_epoch_observer.v'
+    observer = control_file('sle_pl_io_epoch_observer.v')
     image = sim.compile('tb_epoch_observer', [HERE / 'tb_epoch_observer.sv', observer])
     sim.simulate(image, marker='PASS_EPOCH_OBSERVER')
-    sources = [*RX_CONTROL, observer, *(RTL / name for name in PHY)]
+    sources = [*RX_CONTROL, observer, *(phy_file(name) for name in PHY)]
     inputs = [
         *sources,
         *RX_HEADERS,
@@ -218,12 +228,7 @@ def long_tx(sim, library, aes, lengths):
     def invoke(tool, *args):
         return sim.run(f'{tool}-{len(sim.commands)}', ['bash', FPGA / 'vivado_sim.sh', tool, *args])
 
-    sources = [
-        file
-        for root in (CONTROL, RTL)
-        for folder in (root, root / 'model_generated')
-        for file in sorted(folder.glob('*.v'))
-    ]
+    sources = list(rtl_sources(rtl_dirs()))
     invoke(
         'xvlog',
         *sources,
@@ -311,10 +316,6 @@ def transport(sim, args):
         return long_tx(sim, library, aes, args.long_tx)
 
     folders = (
-        CONTROL,
-        RTL,
-        RTL / 'model_generated',
-        CONTROL / 'model_generated',
         library / 'common',
         library / 'util_axis_fifo',
         library / 'util_cdc',
@@ -324,37 +325,37 @@ def transport(sim, args):
         *aes,
         *RX_CONTROL,
         *TX_PHY,
-        CONTROL / 'sle_io_mmio_read.v',
-        CONTROL / 'sle_io_result_ring.v',
-        CONTROL / 'sle_io_tx_bank_store.v',
-        CONTROL / 'sle_io_event_fsm.v',
-        CONTROL / 'sle_io_sec_snapshots.v',
-        CONTROL / 'sle_io_time_window.v',
-        *(RTL / name for name in PHY),
-        CONTROL / 'sle_sec_regs.v',
-        CONTROL / 'sle_sec_dispatch.v',
-        CONTROL / 'sle_sec_aes_arbiter.v',
-        CONTROL / 'sle_sec_staging.v',
-        CONTROL / 'sle_sec_subsystem.v',
-        RTL / 'sle_phy_ft2_rx.v',
-        RTL / 'sle_phy_ft2_rx_shared.v',
-        RTL / 'sle_phy_ft2_eye_phase.v',
-        RTL / 'sle_phy_ft2_front.v',
-        RTL / 'sle_phy_ft2_capture_score.v',
-        RTL / 'sle_phy_ft2_candidate_rank.v',
-        RTL / 'sle_phy_ft2_confirm_core.v',
-        RTL / 'sle_phy_ft2_timing_loop.v',
-        RTL / 'sle_phy_ft2_llr_pack.v',
-        RTL / 'sle_phy_ft2_rate_norm.v',
-        RTL / 'sle_phy_ft2_llr_fifo.v',
-        RTL / 'sle_phy_ft2_symbol_rx.v',
-        RTL / 'sle_phy_ft2_raw_rx.v',
-        RTL / 'sle_phy_ft2_capture.v',
-        RTL / 'sle_phy_ft2_product.v',
-        RTL / 'sle_phy_ft2_channel_filter.v',
-        RTL / 'sle_phy_ft2_cosine.v',
-        RTL / 'sle_phy_ft2_carrier.v',
-        RTL / 'sle_phy_ft2_iq_history.v',
+        control_file('sle_io_mmio_read.v'),
+        control_file('sle_io_result_ring.v'),
+        control_file('sle_io_tx_bank_store.v'),
+        control_file('sle_io_event_fsm.v'),
+        control_file('sle_io_sec_snapshots.v'),
+        control_file('sle_io_time_window.v'),
+        *(phy_file(name) for name in PHY),
+        control_file('sle_sec_regs.v'),
+        control_file('sle_sec_dispatch.v'),
+        control_file('sle_sec_aes_arbiter.v'),
+        control_file('sle_sec_staging.v'),
+        control_file('sle_sec_subsystem.v'),
+        phy_file('sle_phy_ft2_rx.v'),
+        phy_file('sle_phy_ft2_rx_shared.v'),
+        phy_file('sle_phy_ft2_eye_phase.v'),
+        phy_file('sle_phy_ft2_front.v'),
+        phy_file('sle_phy_ft2_capture_score.v'),
+        phy_file('sle_phy_ft2_candidate_rank.v'),
+        phy_file('sle_phy_ft2_confirm_core.v'),
+        phy_file('sle_phy_ft2_timing_loop.v'),
+        phy_file('sle_phy_ft2_llr_pack.v'),
+        phy_file('sle_phy_ft2_rate_norm.v'),
+        phy_file('sle_phy_ft2_llr_fifo.v'),
+        phy_file('sle_phy_ft2_symbol_rx.v'),
+        phy_file('sle_phy_ft2_raw_rx.v'),
+        phy_file('sle_phy_ft2_capture.v'),
+        phy_file('sle_phy_ft2_product.v'),
+        phy_file('sle_phy_ft2_channel_filter.v'),
+        phy_file('sle_phy_ft2_cosine.v'),
+        phy_file('sle_phy_ft2_carrier.v'),
+        phy_file('sle_phy_ft2_iq_history.v'),
         HERE / 'axi3_dma_memory.sv',
         HERE / 'tb_io_transport.sv',
     ]
@@ -378,7 +379,7 @@ def transport(sim, args):
 
         reply = sim.compile(
             'tb_reply_exec',
-            [*TX_PHY, *(RTL / name for name in FRAME_RX), FPGA / 'phy/reply/tb_reply_exec.sv'],
+            [*TX_PHY, *(phy_file(name) for name in FRAME_RX), FPGA / 'phy/reply/tb_reply_exec.sv'],
             flags=flags,
         )
         run(reply)
@@ -386,8 +387,8 @@ def transport(sim, args):
             'tb_sec_rx_queue',
             [
                 *aes,
-                RTL / 'sle_lmac_context_store.v',
-                *(RTL / name for name in RX_QUEUE),
+                phy_file('sle_lmac_context_store.v'),
+                *(phy_file(name) for name in RX_QUEUE),
                 SEC / 'tb_sec_rx_queue.sv',
             ],
             flags=flags,
@@ -527,7 +528,7 @@ def main():
         sim = Runner(out, timeout=1800)
         if args.mode in (None, 'timed-fastlock'):
             image = sim.compile(
-                'tb_io_fastlock', [CONTROL / 'sle_io_fastlock.v', HERE / 'tb_io_fastlock.sv']
+                'tb_io_fastlock', [control_file('sle_io_fastlock.v'), HERE / 'tb_io_fastlock.sv']
             )
             print(sim.simulate(image, marker="PASS Fastlock").strip())
         if args.mode in (None, 'control'):

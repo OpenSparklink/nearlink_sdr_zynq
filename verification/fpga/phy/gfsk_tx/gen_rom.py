@@ -51,7 +51,7 @@ def tables():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, default=ROOT / "gateware/rtl/phy")
+    parser.add_argument("--out", type=Path, default=ROOT / "gateware/rtl/phy/ft1")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     for name, content in tables().items():

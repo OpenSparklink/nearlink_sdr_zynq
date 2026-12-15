@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 import frame_helpers
-from sim_runner import RX_HEADERS, Runner, workspace, hashes
+from sim_runner import RX_HEADERS, Runner, workspace, hashes, control_file, phy_file
 
 QUEUE = (
     "sle_phy_rx_slot_owner.v",
@@ -105,25 +105,25 @@ def main():
 
 def check(args, out):
     sim = Runner(out, timeout=240)
-    queue = [ROOT / "gateware/rtl/phy" / name for name in QUEUE]
+    queue = [phy_file(name) for name in QUEUE]
     unit = HERE / "tb_rx_queue.sv"
     integration = HERE / "tb_rx_queue_control.sv"
     sources = [
-        ROOT / "gateware/rtl/control/sle_pl_io_rx_control.v",
-        ROOT / "gateware/rtl/control/sle_pl_io_rx_phy_datapath.v",
-        ROOT / "gateware/rtl/control/sle_pl_io_rx_payload_ram.v",
-        ROOT / "gateware/rtl/control/sle_pl_io_rx_profile_check.v",
-        ROOT / "gateware/rtl/control/sle_pl_io_rx_window_arb.v",
-        ROOT / "gateware/rtl/control/sle_pl_io_epoch_observer.v",
+        control_file("sle_pl_io_rx_control.v"),
+        control_file("sle_pl_io_rx_phy_datapath.v"),
+        control_file("sle_pl_io_rx_payload_ram.v"),
+        control_file("sle_pl_io_rx_profile_check.v"),
+        control_file("sle_pl_io_rx_window_arb.v"),
+        control_file("sle_pl_io_epoch_observer.v"),
     ]
-    sources += [ROOT / "gateware/rtl/phy" / n for n in PHY]
+    sources += [phy_file(n) for n in PHY]
     inputs = list(
         dict.fromkeys(
             [*sources, unit, integration, *RX_HEADERS, Path(frame_helpers.__file__), Path(__file__)]
         )
     )
     lmac = [
-        ROOT / "gateware/rtl/phy" / name
+        phy_file(name)
         for name in (
             "sle_lmac_plain_owner.v",
             "sle_lmac_context_store.v",
@@ -131,7 +131,7 @@ def check(args, out):
             "sle_lmac_tx_commit.v",
         )
     ]
-    lmac += [ROOT / "gateware/rtl/control/sle_io_rx_owner.v"]
+    lmac += [control_file("sle_io_rx_owner.v")]
     inputs += [*lmac, HERE / "tb_context_owner_bram.sv"]
     if args.service_only:
         inputs = [*queue, unit, Path(__file__), *lmac]

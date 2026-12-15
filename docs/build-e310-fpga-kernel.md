@@ -73,7 +73,7 @@ python3 -B "$BOARD/run.py" --out "$BD" --prepared
 
 ```bash
 python3 -B "$BOARD/integrate.py" --out "$FPGA" --baseline "$BASELINE" \
-  --control gateware/rtl/control/sle_pl_io_rx_control.v \
+  --control gateware/rtl/control/rx_control/sle_pl_io_rx_control.v \
   --cdc gateware/rtl/control/constraints.tcl \
   --secure-aes8-source "$SLE_AES8_SOURCE" --ft2-link \
   --vcxo-clock --vcxo-manifest gateware/clocking/vcxo/manifest.json

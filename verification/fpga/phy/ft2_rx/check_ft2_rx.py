@@ -10,7 +10,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import ROOT, RTL, Runner, workspace
+from sim_runner import ROOT, Runner, workspace, phy_file
 
 sys.path.insert(0, str(ROOT / "verification/software/sle-stack/phy"))
 from test_multirate_iq import CRC24_INIT, LID, SEED, sync2
@@ -49,7 +49,8 @@ def main():
             "polar_rank",
         )
         image = sim.compile(
-            "tb_ft2_rx", [*(RTL / f"sle_phy_{name}.v" for name in sources), HERE / "tb_ft2_rx.sv"]
+            "tb_ft2_rx",
+            [*(phy_file(f"sle_phy_{name}.v") for name in sources), HERE / "tb_ft2_rx.sv"],
         )
         for name, length in (("short", 13), ("long", 255)):
             samples = np.loadtxt(tx / f"{name}.iq", dtype="<i2")

@@ -2,7 +2,7 @@
 
 # IQ 定点判频前端
 
-实现：[sle_phy_fm_discriminator.v](../../../../gateware/rtl/phy/sle_phy_fm_discriminator.v)。
+实现：[sle_phy_fm_discriminator.v](../../../../gateware/rtl/phy/ft1/sle_phy_fm_discriminator.v)。
 适用范围是当前中心频点、4 MSps、软件 FIR 旁路的 IQ 输入；不含
 NCO、可编程 FIR、时钟域跨越或射频引脚；固定三抽头 IQ 平滑见下文。
 复共轭乘积判频与三抽头平滑均是本项目的接收工程算法，

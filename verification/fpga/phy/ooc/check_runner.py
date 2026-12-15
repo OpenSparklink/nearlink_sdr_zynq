@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import ROOT, workspace
+from sim_runner import ROOT, workspace, phy_file
 
 spec = importlib.util.spec_from_file_location(
     "phy_ooc_runner", ROOT / "build-support/fpga/phy/ooc/run.py"
@@ -61,7 +61,7 @@ def check(args, out):
             "--proof",
             str(args.proof.resolve()),
             "--source",
-            str(ROOT / "gateware/rtl/phy/sle_phy_gfsk_tx.v"),
+            str(phy_file("sle_phy_gfsk_tx.v")),
             "--top",
             "sle_phy_gfsk_tx",
             "--out",

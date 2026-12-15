@@ -10,7 +10,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from sim_runner import ROOT, RTL, Runner, workspace
+from sim_runner import ROOT, Runner, workspace, phy_file
 
 from check_frame_tx import expected_frame
 
@@ -70,7 +70,7 @@ def check_iq(path, profile, length):
 
 def check_dac(sim, multirate):
     sources = [LIBRARY / name for name in UPSTREAM]
-    sources.extend(RTL / name for name in NAMES)
+    sources.extend(phy_file(name) for name in NAMES)
     bench = HERE / "tb_dac_stream.sv"
     if multirate:
         image = sim.compile("tb_dac_stream_multirate", [*sources, bench], roms=True)
@@ -82,7 +82,7 @@ def check_dac(sim, multirate):
         image = sim.compile("tb_dac_stream", [*sources, bench], roms=True)
         print(sim.simulate(image, marker="PASS dac_stream").strip())
         sources.extend(
-            RTL / f"sle_phy_{name}.v"
+            phy_file(f"sle_phy_{name}.v")
             for name in ("polar_rank", "ft2_layout", "ft2_sync", "ft2_shape", "ft2_tx", "lmac_tx")
         )
         for ft2 in (0, 1):
