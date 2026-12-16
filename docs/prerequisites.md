@@ -15,34 +15,64 @@
 
 只编译独立工具时，`make e310-tools` 使用宿主 C 工具链即可，`make e310-tools-arm` 可以单独获取 `--only arm-gnu-toolchain`。
 
-## 1. 安装宿主机工具
+## 1. 安装原生 Linux 构建工具
 
 准备 Git、Bash、GNU Make、GNU coreutils、C 编译器及 binutils、Python 3.11+ 和 venv。解包需要支持 `tarfile.data_filter` 的 Python 补丁版本。使用清单中的 Arm GNU 工具链时，`uname -m` 须为 `x86_64` 或 `aarch64`。
 
-在 Debian 或 Ubuntu 上可先安装基础包，再按表补齐目标所需工具。
+以下以 Ubuntu 24.04 x86_64 为例。完整构建 E310 时安装以下三组工具。FPGA 阶段假定本机已有 Vivado 2025.2。若已用其他方式安装 rustup，可从第二组中去掉 `rustup`。
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y git build-essential python3 python3-venv python3-dev swig
+sudo apt-get install -y --no-install-recommends \
+  ca-certificates git build-essential python3 python3-venv python3-dev swig
 python3 -B -c 'import sys, tarfile; assert sys.version_info >= (3, 11) and hasattr(tarfile, "data_filter")'
+
+# Rust/C 软件栈、bindgen 和 ARMv7 zlib 自检
+sudo apt-get install -y --no-install-recommends \
+  rustup clang libclang-dev pkg-config qemu-user-static
+test -x /usr/bin/qemu-arm-static
+
+# E310 内核、驱动、设备树和启动包
+sudo apt-get install -y --no-install-recommends \
+  bc bison flex libssl-dev libelf-dev kmod device-tree-compiler
+command -v modinfo && command -v modprobe && command -v dtc
 ```
 
 | 目标 | 需要准备的工具 |
 | --- | --- |
-| Rust/C 软件栈 | rustup、Clang 和 libclang（`bindgen` 生成绑定，Debian 系可装 `clang libclang-dev`）。编译 zlib 还需下一行的模拟器 |
-| ARMv7 测试 | 软件栈测试可用 `QEMU_ARM=qemu-arm`。zlib 脚本固定调用 `/usr/bin/qemu-arm-static`，安装提供此路径的包（如 `qemu-user-static`）并用 `test -x /usr/bin/qemu-arm-static` 确认 |
-| 可选的 RTL 仿真、音频缓冲测试 | 完整 PL I/O 和 SEC 回归使用 Icarus Verilog 13 或更新版本（含配套 `vvp`）。音频测试使用 `pkg-config` 和 `libspa-0.2-dev` |
-| FPGA 综合与实现 | 在 Distrobox 容器中准备 Vivado 2025.2，确保容器能从相同路径访问仓库和构建目录 |
-| 内核 | 选 `build_kernel.py --native` 用本机 Arm 交叉工具链，准备 Kbuild 工具（如 `bc bison flex libssl-dev libelf-dev`）。默认模式用 Podman 离线镜像，若需从归档导入还需 `zstd` |
-| 驱动、设备树与打包 | `kmod` 提供 `modinfo`。处理设备树需要 Python 的 `libfdt`，虚拟环境用锁文件中的 `pylibfdt`，系统 Python 可装 `python3-libfdt`。手动检查设备树可装 `device-tree-compiler` |
+| ARMv7 软件与内核 | 第 3 节的 `arm` 和 `kernel` 组均提供 Arm GNU 14.2.Rel1（`arm-none-linux-gnueabihf`）。构建内核时显式使用 `build_kernel.py --native`。 |
+| ARMv7 测试 | 软件栈测试可用 `QEMU_ARM=qemu-arm`。zlib 脚本固定调用 `/usr/bin/qemu-arm-static`。 |
+| 驱动、设备树与打包 | `kmod` 提供 `modinfo` 和 `modprobe`。第 2 节的 `pylibfdt` 提供 Python 模块 `libfdt`。 |
+| 可选的音频缓冲测试 | `pkg-config` 和 `libspa-0.2-dev` |
 | WS63 固件 | `flock`（util-linux）、CMake 和 HiSpark SDK 要求的 RISC-V 工具链。仅运行 `make ws63-check` 时使用 SDK 和虚拟环境中的 `kconfiglib`，无需编译固件 |
 
-`fetch_deps.py` 只准备清单内的输入。Vivado、Podman 构建镜像和 HiSpark 编译器没有单独的下载项。若本地没有指定的内核构建镜像或 `dependencies/toolchains/antsdr-e310-linux-6.18.67-amd64/builder-amd64.tar.zst`，请选 `--native`。
+`fetch_deps.py` 只准备清单内的输入，HiSpark 编译器需单独提供。
 
-Ubuntu 24.04 自带的 Icarus Verilog 12 无法编译传输和 ECDH 测试台中的 SystemVerilog `break`。完整回归前，确认 `iverilog` 和 `vvp` 来自同一套 13 或更新版本。若已将 13 安装到用户目录，可在当前 Bash 会话中执行以下命令，按安装位置调整路径。
+### 可选的 RTL 仿真工具
+
+完整 PL I/O 和 SEC 回归需要同一套 Icarus Verilog 13 或更高版本的 `iverilog` 和 `vvp`。Ubuntu 24.04 自带的 12 版不支持传输和 ECDH 测试台中的 SystemVerilog `break`。已有合适版本时可跳过编译。
+
+以下命令将 13.0 安装到用户目录，保留系统版本。源码和编译文件位于临时目录。
+
+```sh
+sudo apt-get install -y --no-install-recommends autoconf gperf bison flex
+(
+  set -e
+  src=$(mktemp -d)
+  git clone --depth 1 --branch v13_0 https://github.com/steveicarus/iverilog.git "$src"
+  cd "$src"
+  bash autoconf.sh
+  ./configure --prefix="$HOME/.local/iverilog-13"
+  make -j"$(nproc)"
+  make install
+)
+```
+
+使用上面的安装位置时，在运行仿真的同一会话中执行以下命令，确认两者都来自 `$HOME/.local/iverilog-13/bin` 且版本均为 13.0。
 
 ```sh
 export PATH="$HOME/.local/iverilog-13/bin:$PATH"
+command -v iverilog && command -v vvp
 iverilog -V
 vvp -V
 ```
@@ -123,6 +153,14 @@ python3 -B build-support/environment/fetch_deps.py --profile ws63
 - `linux` 自动校验并依次应用 [6 个 ANTSDR 基础补丁](../build-support/environment/kernel/patches/6.18.67/base/)，写入 `.ant-series`，复核指定文件并在源码树上级生成 `SHA256SUMS`。无需手动重复打补丁。
 - `ws63` 按标签 `1.10.108` 浅克隆，核对固定提交 `e5358b13…` 和 `src/build.py` 的执行权限。
 
+获取 `arm` 或 `kernel` 组后，在默认安装路径核对交叉编译器。预期目标为 `arm-none-linux-gnueabihf`，Arm GNU 14.2.Rel1 对应的 GCC 版本为 `14.2.1`。
+
+```sh
+toolchain=dependencies/toolchains/arm-gnu-toolchain-14.2.rel1-$(uname -m)-arm-none-linux-gnueabihf
+"$toolchain/bin/arm-none-linux-gnueabihf-gcc" -dumpmachine
+"$toolchain/bin/arm-none-linux-gnueabihf-gcc" -dumpfullversion
+```
+
 ### 从本地归档获取依赖
 
 将归档按 `--list` 给出的文件名放入缓存目录。用 `--archive-cache DIR` 只从该目录读取，摘要要求与联网时相同。例如只准备 HDL 时，缓存中须同时有 ADI HDL 和 ANTSDR 补丁归档。
@@ -175,8 +213,8 @@ python3 -B build-support/environment/build_zlib.py --verify-only
 | [软件栈](../build-support/software/sle-stack/mk/common.mk) | `CC`、`AR`、`CARGO` 选择宿主工具。`ARM_AR` 默认把 `ARM_CC` 中的 `-gcc` 换成 `-ar`。`QEMU_ARM` 默认是 `/usr/bin/qemu-arm-static` |
 | [Rust 绑定](../software/common/build.rs) | `SLE_ARM_SYSROOT` 默认为仓库默认 Arm 工具链下的 `arm-none-linux-gnueabihf/libc`。绑定脚本固定读取默认路径的 Mbed TLS 和 zlib 头文件，[宿主测试](../software/compatibility/build.rs)也固定链接默认路径的 zlib。迁移依赖时请确保这些路径仍可访问 |
 | zlib | `--toolchains` 优先于 `SLE_TOOLCHAINS`，目录下须保留默认的 Arm 工具链目录名。脚本自行选择编译器，不读取 `ARM_GCC_DIR`、`ARM_CC` 或 `QEMU_ARM` |
-| [内核](../build-support/environment/kernel/build_kernel.py) | `SLE_KERNEL_NATIVE=1` 等效于 `--native`，按 `ARM_CC`、`ARM_GCC_DIR`、`SLE_TOOLCHAINS` 的优先级找交叉编译器，名称须以 `gcc` 结尾。默认使用 Podman，`ANT_PODMAN_DIR` 可指定其存储和运行目录的根路径 |
-| [Vivado](../build-support/fpga/vivado_local.py) | `SLE_VIVADO_BIN` 默认是 `/opt/Xilinx/2025.2/Vivado/bin`。`SLE_VIVADO_CONTAINER` 默认是 `vivado`，当前 `CONTAINER_ID` 与之相同时直接运行。`SLE_VIVADO_THREADS` 默认取 CPU 数与 4 的较小值，无法检测时用 4。`SLE_VIVADO_OOC_JOBS` 默认为 1 |
+| [内核](../build-support/environment/kernel/build_kernel.py) | `SLE_KERNEL_NATIVE=1` 等效于 `--native`，按 `ARM_CC`、`ARM_GCC_DIR`、`SLE_TOOLCHAINS` 的优先级找交叉编译器，名称须以 `gcc` 结尾。 |
+| [FPGA 构建](build-e310-fpga-kernel.md) | `SLE_VIVADO_THREADS` 默认取 CPU 数与 4 的较小值，无法检测时用 4。`SLE_VIVADO_OOC_JOBS` 默认为 1。 |
 | [WS63](../build-support/ws63/build.sh) | `FBB_SDK_DIR` 默认是 `dependencies/sdk/ws63-1.10.108-e5358b13/src`。`FBB_CONFIG` 默认是 `platforms/ws63/firmware/nearlink/ws63_liteos_app.config`。`FBB_BUILD_ROOT_PATH` 默认是 `build/ws63/nearlink`。`FBB_SDK_WORK_ROOT` 默认是 `build/ws63`，构建会刷新其下的 `sdk-shared` 副本 |
 
 ## 6. 校验并开始构建

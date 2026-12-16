@@ -13,10 +13,12 @@
 
 **正式组装前需要自行准备原厂 FIT、静态 ARM 版 `timeout`、板端配置脚本和针对本次构建的审查记录。** 缺少审查记录时仍可完成设备树与打包预检。正式打包还会读取 Git `HEAD` 中的驱动源码，请从有提交历史的 Git 工作副本开始。
 
-在仓库根目录打开一个 Bash 会话，激活项目 Python 环境。以下命令沿用同一组变量。每次重建请换一个未使用的 `RUN`，让脚本创建各自的输出目录。
+在原生 Linux 上，从仓库根目录打开 Bash 会话。以下命令沿用同一组变量。每次重建请换一个未使用的 `RUN`，让脚本创建各自的输出目录。
 
 ```bash
 source .venv/bin/activate
+# 让整板构建脚本直接调用本机工具
+export CONTAINER_ID='' SLE_VIVADO_CONTAINER=''
 RUN=e310-ft2-12ns-01
 PL=build-support/fpga/pl_io
 BOARD=$PL/board-build
@@ -34,23 +36,6 @@ export SLE_AES8_SOURCE="$PWD/dependencies/third-party/aes8"
 ## 阶段 1　用 Vivado 2025.2 构建 E310 位流
 
 目标器件为 `xc7z020clg400-2`，默认板型为 `e310`。位流组合了 AGPLv3 自研 RTL 和 ADI、Ettus 上游逻辑，公开仓库不分发预编译位流。请在本地构建使用，分发前参阅 [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)。
-
-### 选择 Vivado 执行环境
-
-将 `SLE_VIVADO_BIN` 指向包含 `vivado` 的目录。以下为默认路径，按安装位置调整。
-
-```bash
-export SLE_VIVADO_BIN=/opt/Xilinx/2025.2/Vivado/bin
-```
-
-[vivado_local.py](../build-support/fpga/vivado_local.py) 仅在环境中的 `CONTAINER_ID` 与 `SLE_VIVADO_CONTAINER` 相等时直接执行命令。按所处环境选择一种方式。
-
-- **Distrobox** 默认调用 `distrobox enter -n vivado -- …`。容器名可通过 `SLE_VIVADO_CONTAINER` 修改。确保容器内工具目录正确，并能按相同绝对路径访问构建树。已在匹配的容器内时，执行器会直接调用工具。
-- **原生 Vivado** 在专用的宿主机 Bash 会话执行下行命令，让两个变量显式相等。仅把容器名设为空、同时让 `CONTAINER_ID` 保持未定义，仍会调用 Distrobox。执行器写入摘要的 `executor` 字段固定为 `local-distrobox`，可查 `commands.json` 确认实际命令。
-
-```bash
-export CONTAINER_ID='' SLE_VIVADO_CONTAINER=''
-```
 
 ### 可选预检原厂块设计
 
@@ -112,7 +97,7 @@ python3 -B "$BOARD/audit_release.py" --inventory "local/build/$RUN-inventory.jso
 
 ## 阶段 2　交叉编译 Linux 6.18.67
 
-推荐用宿主机的 ARM GNU 工具链。以下示例使用 `kernel` profile 准备的源码。若工具链装在其他位置，可设 `ARM_GCC_DIR` 指向工具链根目录，或设 `ARM_CC` 指向名称以 `gcc` 结尾的 ARM 交叉编译器。
+使用 `kernel` profile 准备的 Linux 源码和 Arm GNU 14.2.Rel1 交叉工具链。若工具链装在其他位置，可设 `ARM_GCC_DIR` 指向工具链根目录，或设 `ARM_CC` 指向名称以 `gcc` 结尾的 ARM 交叉编译器。
 
 ```bash
 python3 -B build-support/environment/kernel/build_kernel.py --native \
@@ -131,8 +116,6 @@ cat "$OBJ/include/config/kernel.release"
 | `fastlock-pio.patch` | 仅指定 `--fastlock-pio` 时追加。预先准备 SPI 消息，Cadence 控制器对符合条件的短传输尝试轮询，未及时就绪时回到中断路径。 |
 
 这些 SPI 补丁影响配置读写。阶段 1 的 `--timed-fastlock` 控制引脚切换，配套设置由阶段 4 的设备树完成。两阶段脚本没有要求同时启用 `--fastlock-pio` 和 `--timed-fastlock`。
-
-**可选离线 Podman 构建**。省略 `--native` 并取消 `SLE_KERNEL_NATIVE`，将新工作目录放在 `local/build/` 下。需自行准备脚本指定 ID 的本地镜像，或将匹配的归档放在 `dependencies/toolchains/antsdr-e310-linux-6.18.67-amd64/builder-amd64.tar.zst`。脚本核对归档摘要后导入，构建时禁用网络和镜像拉取。
 
 确认版本为 **`6.18.67-antsdr-sle-pl_io`**，并检查 `$KERNEL/` 下的四个关键产物。保留同一次构建的完整工作目录。
 

@@ -2,9 +2,7 @@
 
 在仓库根目录运行，目标器件为 `xc7z020clg400-2`，板型默认为 `e310`。
 使用 Python 3.11 及以上版本，`--summary` 另需 Matplotlib。
-[本地执行器](../../vivado_local.py)默认在 Distrobox 容器 `vivado` 内调用
-`/opt/Xilinx/2025.2/Vivado/bin/vivado`。可通过 `SLE_VIVADO_CONTAINER` 和
-`SLE_VIVADO_BIN` 指定容器和工具目录，容器需能访问同一路径下的构建树。
+以下命令在原生 Linux 上直接调用已安装的 Vivado 2025.2。
 
 ## 准备 FT2 构建
 
@@ -13,6 +11,7 @@
 每次使用新的 `local/build/pl_io-board-build-*` 目录。
 
 ```sh
+export CONTAINER_ID='' SLE_VIVADO_CONTAINER=''
 BASELINE=/path/to/hdl-ant-derived
 AES8=/path/to/8bit_datapath_AES
 BUILD=build-support/fpga/pl_io/board-build
